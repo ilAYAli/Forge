@@ -2427,7 +2427,7 @@ _SPRT_REPORT_HTML = r"""<!DOCTYPE html>
     async function load() {
       document.querySelector('#state').textContent='loading…';
       try {
-        const p=params(); history.replaceState(null,'',`?${p}`);
+        const p=params(); remember(p);
         const response=await fetch(`/api/reports/sprt/score?${p}`,{cache:'no-store'});
         const data=await response.json(); if(!response.ok) throw new Error(data.error||`HTTP ${response.status}`);
         state.payload=data; state.sort=null; render();
@@ -2439,8 +2439,18 @@ _SPRT_REPORT_HTML = r"""<!DOCTYPE html>
     document.querySelectorAll('#filters input').forEach(input=>input.oninput=()=>{
       clearTimeout(typingTimer); typingTimer=setTimeout(load,300);
     });
-    document.querySelector('#show-runs').onchange=()=>{history.replaceState(null,'',`?${params()}`); render();};
-    const initial=new URLSearchParams(location.search);
+    document.querySelector('#show-runs').onchange=()=>{remember(params()); render();};
+    // The URL carries the filters for sharing; the browser keeps the last ones
+    // so the tab link reopens the page as it was left.
+    const FILTERS_KEY='forge-sprt-filters';
+    function remember(p) {
+      history.replaceState(null,'',`?${p}`);
+      try { localStorage.setItem(FILTERS_KEY, p.toString()); } catch(error) {}
+    }
+    function savedFilters() {
+      try { return localStorage.getItem(FILTERS_KEY) || ''; } catch(error) { return ''; }
+    }
+    const initial=new URLSearchParams(location.search || savedFilters());
     for (const [key,id] of [['reference_net','reference'],['candidate_net','candidate'],['engine','engine'],['reference_engine','reference-engine'],['tc','tc']])
       if(initial.has(key)) document.querySelector(`#${id}`).value=initial.get(key);
     document.querySelector('#show-runs').checked=initial.get('verbose')==='1';

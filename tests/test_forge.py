@@ -447,6 +447,8 @@ class ForgeTests(unittest.TestCase):
             self.assertIn('id="engine" value="*"', web._SPRT_REPORT_HTML)
             self.assertIn('id="tc" placeholder="timed, nodes=25000, *" value="timed"', web._SPRT_REPORT_HTML)
             self.assertIn("tc:document.querySelector('#tc').value", web._SPRT_REPORT_HTML)
+            self.assertIn("localStorage.setItem(FILTERS_KEY, p.toString())", web._SPRT_REPORT_HTML)
+            self.assertIn("new URLSearchParams(location.search || savedFilters())", web._SPRT_REPORT_HTML)
             self.assertNotIn('data-view="runs"', web._SPRT_REPORT_HTML)
             self.assertIn('id="show-runs" type="checkbox"', web._SPRT_REPORT_HTML)
             self.assertIn("/api/reports/sprt/score", web._SPRT_REPORT_HTML)
