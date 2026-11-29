@@ -15,6 +15,7 @@ from .status import SPRT_DB_PATH
 SPRT_DEFAULT_REFERENCE_NET = "nn-1a298aa575a0.nnue"
 SPRT_DEFAULT_ENGINE_FILTER = "*"
 SPRT_DEFAULT_REFERENCE_ENGINE = "stockfish"
+SPRT_DEFAULT_TC_FILTER = "timed"
 
 
 def sprt_report_db_path() -> Path:
@@ -44,6 +45,17 @@ def engine_filter(value: str) -> tuple[str, str]:
     displayed = Path(value.strip()).name if value.strip() else "*"
     pattern = displayed.replace("*", "%").replace("?", "_")
     return displayed, pattern
+
+
+def tc_filter(value: str) -> tuple[str, str]:
+    """Return the displayed time-control filter and its SQL LIKE pattern.
+
+    ``timed`` (the default) selects clock games only; any other value is a
+    shell wildcard over the stored tc, so ``nodes=25000`` or ``nodes=*``
+    selects fixed-node games and ``*`` selects everything.
+    """
+    displayed = value.strip() or SPRT_DEFAULT_TC_FILTER
+    return displayed, displayed.replace("*", "%").replace("?", "_")
 
 
 def reference_pattern(value: str) -> tuple[str, re.Pattern[str]]:
@@ -77,6 +89,7 @@ def sprt_score_report(
     candidate_net: str = "*",
     engine: str = SPRT_DEFAULT_ENGINE_FILTER,
     reference_engine: str = SPRT_DEFAULT_REFERENCE_ENGINE,
+    tc: str = SPRT_DEFAULT_TC_FILTER,
     min_games: int = 1500,
     limit: int = 20,
     show_run: bool = False,
@@ -108,11 +121,19 @@ def sprt_score_report(
         where.append("games >= ?")
         params.append(min_games)
     connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-    # Fixed-depth/node matches measure move quality, not playing strength at
-    # a clock, so they never replace a candidate's ranked result.
     table_columns = {row[1] for row in connection.execute("PRAGMA table_info(sprt)")}
-    if "tc" in table_columns:
-        where.append("(tc IS NULL OR (tc NOT LIKE 'depth=%' AND tc NOT LIKE 'nodes=%'))")
+    tc_value, tc_like = tc_filter(tc)
+    has_tc = "tc" in table_columns
+    if has_tc:
+        if tc_value == SPRT_DEFAULT_TC_FILTER:
+            # Fixed-depth/node matches measure move quality, not playing
+            # strength at a clock; they are ranked only when asked for.
+            where.append("(tc IS NULL OR (tc NOT LIKE 'depth=%' AND tc NOT LIKE 'nodes=%'))")
+        elif tc_value != "*":
+            where.append("tc LIKE ?")
+            params.append(tc_like)
+    elif tc_value not in (SPRT_DEFAULT_TC_FILTER, "*"):
+        where.append("0")
     # A configured candidate or an untrustworthy result says nothing about the
     # engine as shipped; such rows stay in the database as history only.
     if "candidate_options" in table_columns:
@@ -121,17 +142,17 @@ def sprt_score_report(
         where.append("suspect IS NULL")
     predicate = " AND ".join(where)
 
-    columns = ["rank", "elo", "candidate", "candidate_net", "reference", "reference_net", "games", "date"]
+    columns = ["rank", "elo", "candidate", "candidate_net", "reference", "reference_net", "tc", "games", "date"]
     if show_run:
         columns.append("run")
-    # The latest result per candidate (engine + net) and reference engine.
+    # The latest result per candidate (engine + net), reference engine and tc.
     query = f"""
         SELECT ROW_NUMBER() OVER (ORDER BY elo DESC) AS rank,
                elo, engine AS candidate, candidate_net, reference_engine AS reference, reference_net,
-               games, date, run
+               {"tc" if has_tc else "NULL AS tc"}, games, date, run
         FROM (
             SELECT *, ROW_NUMBER() OVER (
-                PARTITION BY engine, candidate_net, reference_engine
+                PARTITION BY engine, candidate_net, reference_engine{", tc" if has_tc else ""}
                 ORDER BY date DESC, id DESC
             ) AS candidate_rank
             FROM sprt
@@ -163,6 +184,7 @@ def sprt_score_report(
             "candidate_net": candidate_filter_value,
             "engine": engine_filter_value,
             "reference_engine": reference_engine_value,
+            "tc": tc_value,
             "min_games": min_games,
             "limit": limit,
         },
@@ -199,6 +221,7 @@ def cmd_report(args: argparse.Namespace) -> int:
         candidate_net=args.candidate_net,
         engine=args.engine or "",
         reference_engine=args.reference_engine or "",
+        tc=args.tc or "",
         min_games=args.min_games,
         limit=args.limit,
     )

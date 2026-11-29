@@ -471,6 +471,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--reference-engine", default=SPRT_DEFAULT_REFERENCE_ENGINE,
         help="Reference engine basename or shell wildcard pattern; '*' selects all reference engines.",
     )
+    report.add_argument(
+        "--tc", default=SPRT_DEFAULT_TC_FILTER,
+        help="'timed' for clock games only, or a tc shell wildcard such as '10+0.1', 'nodes=25000' or '*'.",
+    )
     report.add_argument("--min-games", type=int, default=1500)
     report.add_argument("--limit", type=int, default=20)
     report.add_argument("--json", action="store_true")

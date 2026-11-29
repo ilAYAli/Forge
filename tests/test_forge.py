@@ -300,6 +300,47 @@ class ForgeTests(unittest.TestCase):
 
             self.assertEqual([10.0, 8.0], [row["elo"] for row in payload["rows"]])
 
+    def test_sprt_score_report_filters_by_tc(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            database = Path(tmp) / "sprt.db"
+            self.make_sprt_report_db(database)
+            connection = sqlite3.connect(database)
+            connection.execute("ALTER TABLE sprt ADD COLUMN tc TEXT")
+            connection.execute("UPDATE sprt SET tc = '10+0.1'")
+            connection.execute("UPDATE sprt SET tc = '60+0.6' WHERE id = 3")
+            connection.execute("UPDATE sprt SET tc = NULL WHERE id = 4")
+            connection.execute(
+                "INSERT INTO sprt VALUES (5, '2026-08-20', 'enyo-d.nn', 'ref.nn', 99.0, 1.0, 3.0, "
+                "'engine-a', 4000, 'run-d-nodes', 'stockfish', 'nodes=25000')"
+            )
+            connection.commit()
+            connection.close()
+
+            def report(**kwargs) -> dict:
+                return forge.sprt_score_report(reference_net=".*", min_games=0, db_path=database, **kwargs)
+
+            self.assertEqual(["enyo-c.nn", "enyo-a.nn", "enyo-b.nn"],
+                             [row["candidate_net"] for row in report()["rows"]])
+            self.assertEqual(["enyo-a.nn"], [row["candidate_net"] for row in report(tc="10+0.1")["rows"]])
+            self.assertEqual(["enyo-b.nn"], [row["candidate_net"] for row in report(tc="60+*")["rows"]])
+            self.assertEqual(["enyo-d.nn"], [row["candidate_net"] for row in report(tc="nodes=25000")["rows"]])
+            self.assertEqual(["enyo-d.nn"], [row["candidate_net"] for row in report(tc="nodes=*")["rows"]])
+            self.assertEqual(["enyo-d.nn", "enyo-c.nn", "enyo-a.nn", "enyo-b.nn"],
+                             [row["candidate_net"] for row in report(tc="*")["rows"]])
+            # The same candidate at two time controls is ranked once per tc.
+            connection = sqlite3.connect(database)
+            connection.execute("UPDATE sprt SET candidate_net = 'enyo-a.nn' WHERE id = 5")
+            connection.commit()
+            connection.close()
+            self.assertEqual([("enyo-a.nn", "nodes=25000"), ("enyo-a.nn", "10+0.1")],
+                             [(row["candidate_net"], row["tc"]) for row in report(tc="*")["rows"]
+                              if row["candidate_net"] == "enyo-a.nn"])
+            payload = report(tc="10+0.1")
+            self.assertEqual("10+0.1", payload["rows"][0]["tc"])
+            self.assertEqual("10+0.1", payload["filters"]["tc"])
+            self.assertEqual("timed", report()["filters"]["tc"])
+            self.assertEqual("timed", report(tc="")["filters"]["tc"])
+
     def test_sprt_score_report_accepts_reference_regex_and_shell_wildcards(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             database = Path(tmp) / "sprt.db"
@@ -370,7 +411,7 @@ class ForgeTests(unittest.TestCase):
             ranked = forge.sprt_score_report(reference_net=".*", min_games=0, db_path=database)
             self.assertEqual([("enyo-a.nn", "engine-b"), ("enyo-a.nn", "engine-a")],
                              [(row["candidate_net"], row["candidate"]) for row in ranked["rows"]])
-            self.assertEqual(["rank", "elo", "candidate", "candidate_net", "reference", "reference_net", "games", "date"],
+            self.assertEqual(["rank", "elo", "candidate", "candidate_net", "reference", "reference_net", "tc", "games", "date"],
                              ranked["columns"])
             payload = forge.sprt_score_report(reference_net=".*", min_games=0, db_path=database)
             self.assertIn("reference", payload["columns"])
@@ -404,6 +445,8 @@ class ForgeTests(unittest.TestCase):
             self.assertIn('id="reference-engine" value="stockfish"', web._SPRT_REPORT_HTML)
             self.assertIn('id="candidate" value="*"', web._SPRT_REPORT_HTML)
             self.assertIn('id="engine" value="*"', web._SPRT_REPORT_HTML)
+            self.assertIn('id="tc" placeholder="timed, nodes=25000, *" value="timed"', web._SPRT_REPORT_HTML)
+            self.assertIn("tc:document.querySelector('#tc').value", web._SPRT_REPORT_HTML)
             self.assertNotIn('data-view="runs"', web._SPRT_REPORT_HTML)
             self.assertIn('id="show-runs" type="checkbox"', web._SPRT_REPORT_HTML)
             self.assertIn("/api/reports/sprt/score", web._SPRT_REPORT_HTML)

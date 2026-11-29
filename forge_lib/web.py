@@ -14,6 +14,7 @@ from .reports import (
     SPRT_DEFAULT_ENGINE_FILTER,
     SPRT_DEFAULT_REFERENCE_ENGINE,
     SPRT_DEFAULT_REFERENCE_NET,
+    SPRT_DEFAULT_TC_FILTER,
     sprt_score_report,
 )
 from .status import PROGRESS_GRAPH_VERSION, configured_coordinator_runs, format_status_values, parse_timestamp_epoch
@@ -2373,6 +2374,7 @@ _SPRT_REPORT_HTML = r"""<!DOCTYPE html>
       <label>candidate net<input id="candidate" value="*"></label>
       <label>reference<input id="reference-engine" value="__FORGE_SPRT_DEFAULT_REFERENCE_ENGINE__"></label>
       <label>reference net regexp<input id="reference" placeholder="nn-*.nnue" value="__FORGE_SPRT_DEFAULT_REFERENCE_NET__"></label>
+      <label>tc<input id="tc" placeholder="timed, nodes=25000, *" value="__FORGE_SPRT_DEFAULT_TC__"></label>
     </form>
     <div class="table-wrap"><table><thead></thead><tbody></tbody></table></div>
   </main>
@@ -2386,6 +2388,7 @@ _SPRT_REPORT_HTML = r"""<!DOCTYPE html>
         candidate_net:document.querySelector('#candidate').value,
         engine:document.querySelector('#engine').value,
         reference_engine:document.querySelector('#reference-engine').value,
+        tc:document.querySelector('#tc').value,
         limit:'1000'});
       if (document.querySelector('#show-runs').checked) p.set('verbose','1');
       return p;
@@ -2438,7 +2441,7 @@ _SPRT_REPORT_HTML = r"""<!DOCTYPE html>
     });
     document.querySelector('#show-runs').onchange=()=>{history.replaceState(null,'',`?${params()}`); render();};
     const initial=new URLSearchParams(location.search);
-    for (const [key,id] of [['reference_net','reference'],['candidate_net','candidate'],['engine','engine'],['reference_engine','reference-engine']])
+    for (const [key,id] of [['reference_net','reference'],['candidate_net','candidate'],['engine','engine'],['reference_engine','reference-engine'],['tc','tc']])
       if(initial.has(key)) document.querySelector(`#${id}`).value=initial.get(key);
     document.querySelector('#show-runs').checked=initial.get('verbose')==='1';
     load();
@@ -2450,7 +2453,7 @@ _SPRT_REPORT_HTML = _SPRT_REPORT_HTML.replace(
     "__FORGE_SPRT_DEFAULT_REFERENCE_NET__", SPRT_DEFAULT_REFERENCE_NET,
 ).replace("__FORGE_SPRT_DEFAULT_ENGINE_FILTER__", SPRT_DEFAULT_ENGINE_FILTER).replace(
     "__FORGE_SPRT_DEFAULT_REFERENCE_ENGINE__", SPRT_DEFAULT_REFERENCE_ENGINE,
-)
+).replace("__FORGE_SPRT_DEFAULT_TC__", SPRT_DEFAULT_TC_FILTER)
 
 _SPRT_REPORT_HTML_BYTES = _SPRT_REPORT_HTML.encode()
 
@@ -3331,6 +3334,7 @@ def _api_sprt_score(query: str) -> bytes:
         candidate_net=value("candidate_net", "*"),
         engine=value("engine", SPRT_DEFAULT_ENGINE_FILTER),
         reference_engine=value("reference_engine", SPRT_DEFAULT_REFERENCE_ENGINE),
+        tc=value("tc", SPRT_DEFAULT_TC_FILTER),
         min_games=int(value("min_games", "1500")),
         limit=int(value("limit", "20")),
     )
