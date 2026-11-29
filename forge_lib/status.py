@@ -6059,11 +6059,35 @@ SPRT_DB_RESULT_COLUMNS = {
     "suspect": "TEXT",
 }
 
+def sprt_date_text(completed_at: Any) -> str:
+    """A result's date as YYYY-MM-DD HH:MM, in the completion's own zone."""
+    text = str(completed_at or "")
+    if len(text) >= 16 and text[10] in "T " and text[13] == ":":
+        return f"{text[:10]} {text[11:16]}"
+    return text[:10]
+
+
+def backfill_sprt_dates(conn: sqlite3.Connection) -> None:
+    """Give date-only rows the time of day their recorded payload carries."""
+    rows = conn.execute(
+        "SELECT id, raw_json FROM sprt WHERE length(date) = 10 AND raw_json LIKE '%completed_at%'"
+    ).fetchall()
+    for row_id, raw_json in rows:
+        try:
+            completed_at = json.loads(raw_json).get("completed_at")
+        except (TypeError, ValueError, AttributeError):
+            continue
+        date = sprt_date_text(completed_at)
+        if len(date) > 10:
+            conn.execute("UPDATE sprt SET date = ? WHERE id = ?", (date, row_id))
+
+
 def migrate_sprt_result_columns(conn: sqlite3.Connection) -> None:
     columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(sprt)")}
     for name, column_type in SPRT_DB_RESULT_COLUMNS.items():
         if name not in columns:
             conn.execute(f"ALTER TABLE sprt ADD COLUMN {name} {column_type}")
+    backfill_sprt_dates(conn)
     conn.execute(
         "DELETE FROM sprt WHERE run IS NOT NULL AND id NOT IN "
         "(SELECT MAX(id) FROM sprt WHERE run IS NOT NULL GROUP BY run)"
@@ -6082,6 +6106,33 @@ def sprt_limit_text(extract_flag: Any) -> str | None:
         if (value := extract_flag(f"--{name}")) not in (None, "", "0")
     ]
     return " ".join(limits) or extract_flag("--tc")
+
+
+def sprt_planned_link_names(payload: dict[str, Any]) -> dict[str, str]:
+    """What the run's links named when it was planned (see resolved_link_names)."""
+    manifest_path = payload.get("manifest")
+    if not manifest_path:
+        return {}
+    try:
+        manifest = read_json(Path(str(manifest_path)))
+    except (OSError, ValueError):
+        return {}
+    template = manifest.get("template") if isinstance(manifest, dict) else None
+    names = template.get("resolved_names") if isinstance(template, dict) else None
+    return {str(key): str(value) for key, value in names.items()} if isinstance(names, dict) else {}
+
+
+def sprt_recorded_name(value: str | None, planned: str | None = None) -> str | None:
+    """A path's basename with links resolved; planned names take precedence."""
+    if not value:
+        return None
+    if planned:
+        return planned
+    path = Path(os.path.expandvars(value)).expanduser()
+    try:
+        return path.resolve(strict=True).name or path.name
+    except (OSError, RuntimeError):
+        return path.name
 
 
 def record_sprt_completion(payload: dict[str, Any]) -> None:
@@ -6164,10 +6215,12 @@ def record_sprt_completion(payload: dict[str, Any]) -> None:
         or token.startswith("--candidate-uci=")
     ) or None
 
-    candidate_net = extract_flag("--candidate-net")
-    reference_net = extract_flag("--reference-net")
-    candidate_engine = extract_flag("--candidate")
-    reference_engine = extract_flag("--reference")
+    planned = sprt_planned_link_names(payload)
+    candidate_net = sprt_recorded_name(extract_flag("--candidate-net"), planned.get("candidate_net"))
+    reference_net = sprt_recorded_name(extract_flag("--reference-net"), planned.get("reference_net"))
+    candidate_engine = sprt_recorded_name(extract_flag("--candidate"), planned.get("candidate"))
+    reference_engine = sprt_recorded_name(extract_flag("--reference"), planned.get("reference"))
+    book = sprt_recorded_name(extract_flag("--book"), planned.get("book"))
 
     llr_value, _, llr_rest = metrics.get("llr", "").partition("/")
     llr_bound = llr_rest.split(" ")[0] if llr_rest else None
@@ -6237,12 +6290,12 @@ def record_sprt_completion(payload: dict[str, Any]) -> None:
                     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                str(payload.get("completed_at"))[:10],
+                sprt_date_text(payload.get("completed_at")),
                 payload.get("run"),
                 payload.get("comment"),
-                Path(candidate_net).name if candidate_net else None,
-                Path(reference_net).resolve().name if reference_net else None,
-                Path(candidate_engine).name if candidate_engine else None,
+                candidate_net,
+                reference_net,
+                candidate_engine,
                 requested_games,
                 games,
                 to_float(metrics.get("elo")),
@@ -6263,13 +6316,13 @@ def record_sprt_completion(payload: dict[str, Any]) -> None:
                 to_int(wdl[1]),
                 to_int(wdl[2]),
                 pentanomial_text,
-                Path(candidate_engine).name if candidate_engine else None,
-                Path(reference_engine).name if reference_engine else None,
+                candidate_engine,
+                reference_engine,
                 sprt_limit_text(extract_flag),
                 to_int(extract_flag("--threads")),
                 to_int(extract_flag("--concurrency")),
                 to_int(extract_flag("--hash")),
-                Path(extract_flag("--book")).name if extract_flag("--book") else None,
+                book,
                 extract_flag("--book-order"),
                 to_int(extract_flag("--book-seed")),
                 to_int(extract_flag("--book-offset")),

@@ -281,6 +281,73 @@ class ForgeTests(unittest.TestCase):
 
             self.assertEqual("nn-actual-hash.nnue", reference_net)
 
+    def test_sprt_completion_records_planned_link_targets_and_time(self) -> None:
+        from forge_lib import status
+
+        with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
+            root = Path(tmp)
+            home_relative = "~/" + root.relative_to(Path.home()).as_posix()
+            for name in ("enyo-28.1.3.nn", "enyo-28.2.1.nn", "enyo_8531c38", "enyo_b2e0968"):
+                (root / name).write_bytes(b"x")
+            (root / "reference.net").symlink_to(root / "enyo-28.2.1.nn")
+            (root / "reference").symlink_to(root / "enyo_b2e0968")
+            (root / "candidate").symlink_to(root / "enyo_8531c38")
+            manifest = root / "manifest.json"
+            # Planned while reference.net pointed at 28.1.3; it has moved since.
+            manifest.write_text(json.dumps({"template": {"resolved_names": {
+                "reference_net": "enyo-28.1.3.nn", "reference": "enyo_b2e0968",
+            }}}), encoding="utf-8")
+            database = root / "sprt.db"
+            payload = {
+                "kind": "sprt",
+                "completed_at": "2026-11-29T15:51:58+0100",
+                "run": "sprt-run",
+                "manifest": str(manifest),
+                "display": {"fields": ["elo=5", "games=1/1"]},
+                "progress_done": {"games": 1},
+                "progress_totals": {"games": 1},
+                "commands": [{"command": (
+                    f"sprt --candidate {home_relative}/candidate --candidate-net {home_relative}/enyo-28.1.3.nn "
+                    f"--reference {home_relative}/reference --reference-net {home_relative}/reference.net"
+                )}],
+            }
+
+            with mock.patch.object(status, "SPRT_DB_PATH", database):
+                status.record_sprt_completion(payload)
+
+            connection = sqlite3.connect(database)
+            try:
+                row = connection.execute(
+                    "SELECT date, engine, candidate_engine, candidate_net, reference_engine, reference_net FROM sprt"
+                ).fetchone()
+            finally:
+                connection.close()
+
+        self.assertEqual(
+            ("2026-11-29 15:51", "enyo_8531c38", "enyo_8531c38", "enyo-28.1.3.nn", "enyo_b2e0968", "enyo-28.1.3.nn"),
+            row,
+        )
+
+    def test_sprt_dates_backfill_time_of_day_from_payload(self) -> None:
+        from forge_lib import status
+
+        connection = sqlite3.connect(":memory:")
+        connection.executescript(status.SPRT_DB_SCHEMA)
+        connection.executemany(
+            "INSERT INTO sprt (date, run, source_ledger, raw_json) VALUES (?, ?, 'test', ?)",
+            [
+                ("2026-11-28", "timed", json.dumps({"completed_at": "2026-11-28T18:35:43+0100"})),
+                ("2026-11-27", "untimed", json.dumps({"completed_at": "2026-11-27"})),
+                ("2026-11-26 09:05", "done", json.dumps({"completed_at": "2026-11-26T09:05:00+0100"})),
+            ],
+        )
+        status.migrate_sprt_result_columns(connection)
+
+        self.assertEqual(
+            [("timed", "2026-11-28 18:35"), ("untimed", "2026-11-27"), ("done", "2026-11-26 09:05")],
+            connection.execute("SELECT run, date FROM sprt ORDER BY id").fetchall(),
+        )
+
     def test_sprt_score_report_ignores_fixed_limit_results(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             database = Path(tmp) / "sprt.db"
@@ -4687,6 +4754,32 @@ console.log(JSON.stringify(orderDashboardRuns([
         self.assertEqual(target_arg, manifest["template"]["parameters"]["candidate"])
         self.assertTrue(manifest["name"].startswith("sprt-enyo_637c4be-256-"))
         self.assertIn(f"--candidate {target_arg}", manifest["tasks"][0]["command"])
+
+    def test_sprt_template_records_link_targets_without_changing_commands(self) -> None:
+        with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
+            root = Path(tmp)
+            (root / "enyo-28.1.3.nn").write_bytes(b"net")
+            (root / "reference.net").symlink_to(root / "enyo-28.1.3.nn")
+            (root / "plain.nn").write_bytes(b"net")
+            (root / "enyo_8531c38").write_text("#!/bin/sh\n", encoding="utf-8")
+            engine_arg = "~/" + (root / "enyo_8531c38").relative_to(Path.home()).as_posix()
+            link_arg = "~/" + (root / "reference.net").relative_to(Path.home()).as_posix()
+            plain_arg = "~/" + (root / "plain.nn").relative_to(Path.home()).as_posix()
+            template_path = ROOT / "templates" / "sprt.template.json"
+            template = forge.load_template(template_path)
+            for name in ("candidate", "candidate_net", "reference_net"):
+                template["parameters"][name]["path_context"] = "shared_home"
+
+            params = forge.parse_sprt_template_parameters(
+                "sprt",
+                template,
+                ["--candidate", engine_arg, "--reference-net", link_arg, "--candidate-net", plain_arg, "--games", "256", "--shards", "1"],
+            )
+            manifest = forge.expand_template("sprt", template_path, template, params)
+
+        self.assertEqual("enyo-28.1.3.nn", manifest["template"]["resolved_names"]["reference_net"])
+        self.assertNotIn("candidate_net", manifest["template"]["resolved_names"])
+        self.assertIn(link_arg, manifest["tasks"][0]["command"])
 
     def test_sprt_template_rejects_unknown_arguments_before_creating_run(self) -> None:
         template_path = ROOT / "templates" / "sprt.template.json"

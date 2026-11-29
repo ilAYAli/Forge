@@ -506,6 +506,33 @@ def resolve_worker_path_symlink(path: Path) -> Path:
         return path.resolve(strict=False)
     return path
 
+def resolved_link_names(template: dict[str, Any], params: dict[str, Any]) -> dict[str, str]:
+    """The basenames that shared-home links point at when a run is planned.
+
+    Commands keep such links because a link can be worker-local (stockfish ->
+    ~/.local/bin/stockfish); the run records what each one named here, so a
+    result is reported against the file played, not the link's name.
+    """
+    specs = template.get("parameters")
+    if not isinstance(specs, dict):
+        return {}
+    names: dict[str, str] = {}
+    for name, spec in specs.items():
+        value = params.get(str(name))
+        if not isinstance(spec, dict) or spec.get("path_context") != "shared_home":
+            continue
+        if not isinstance(value, str) or not value:
+            continue
+        path = Path(os.path.expandvars(value)).expanduser()
+        try:
+            resolved = path.resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        if resolved.name and resolved.name != path.name:
+            names[str(name)] = resolved.name
+    return names
+
+
 def worker_path_parameter(
     value: str,
     *,
@@ -1328,6 +1355,9 @@ def expand_template(
             "parameters": params,
         },
     }
+    link_names = resolved_link_names(template, params)
+    if link_names:
+        manifest["template"]["resolved_names"] = link_names
     if description:
         manifest["description"] = description
     if comment:
