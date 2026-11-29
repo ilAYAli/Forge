@@ -445,7 +445,7 @@ accepted only from Tailscale addresses), and an `Include` of
 | `idle_minutes`, `max_hours` | `15`, `12` | Self-termination limits |
 | `sync` | `["~/.cache/forge/tools"]` | Paths copied to each instance |
 | `engines` | candidate and reference links | Engine links to install |
-| `engine_repo`, `engine_net` | `~/code/chess/enyo`, `~/assets/nets/reference.net` | Engine sources and the net they embed |
+| `engine_repo`, `engine_net` | `~/code/chess/enyo`, `~/assets/nets/reference.nn` | Engine sources and the net they embed |
 | `tailscale_key`, `user`, `worker_profile` | `~/.config/forge/tailscale.key`, `$USER`, `linux` | Access and the profile workers run with |
 
 Engines built with `-march=native` on the coordinator may use instructions the

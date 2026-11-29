@@ -349,8 +349,8 @@ class ScaleTests(unittest.TestCase):
             new = self.write_net(nets / "enyo-28.nn", 28)
             old = self.write_net(nets / "enyo-26.nn", 26)
             os.utime(old, (1, 1))
-            (nets / "reference.net").symlink_to(new)
-            pool = cloud.Pool(name="aws", engine_net=str(nets / "reference.net"))
+            (nets / "reference.nn").symlink_to(new)
+            pool = cloud.Pool(name="aws", engine_net=str(nets / "reference.nn"))
             used: list[Path] = []
 
             def fake_build(_pool, _name, _family, _base, _cached, net, *, log):
@@ -367,7 +367,7 @@ class ScaleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             nets = Path(tmp)
             run_net = self.write_net(nets / "enyo-28.1.3.nn", 28)
-            pool = cloud.Pool(name="aws", engine_net=str(self.write_net(nets / "reference.net", 27)))
+            pool = cloud.Pool(name="aws", engine_net=str(self.write_net(nets / "reference.nn", 27)))
             with mock.patch.object(cloud, "_build_engine", side_effect=cloud.CloudError("bench mismatch")) as build:
                 with self.assertRaisesRegex(cloud.CloudError, "bench mismatch"):
                     cloud.build_engine(pool, "aws-1", "c7a", "enyo_x", nets / "cache", log=lambda _m: None,

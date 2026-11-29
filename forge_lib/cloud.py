@@ -86,7 +86,7 @@ class Pool:
     sync: list[str] = field(default_factory=lambda: ["~/.cache/forge/tools"])
     engines: list[str] = field(default_factory=lambda: ["~/assets/engines/candidate", "~/assets/engines/reference"])
     engine_repo: str = "~/code/chess/enyo"
-    engine_net: str = "~/assets/nets/reference.net"
+    engine_net: str = "~/assets/nets/reference.nn"
     llvm_version: int = 21
     cores: int | str | None = None  # an int, "max" (the free quota) or unset
     enabled: bool = False
@@ -612,9 +612,9 @@ def build_engine(pool: Pool, name: str, family: str, base: str, cached: Path, *,
     """Build enyo_<commit> on a cloud worker and cache the binary.
 
     The build embeds a default net, which must be an architecture that
-    commit supports. The coordinator's reference.net moves on with new
+    commit supports. The coordinator's reference.nn moves on with new
     architectures, so an older commit is tried with the run's own nets first,
-    then reference.net, then the newest net in its directory that the
+    then reference.nn, then the newest net in its directory that the
     commit's CMake accepts.
     """
     tried: set[Path] = set()
@@ -661,7 +661,7 @@ def _build_engine(pool: Pool, name: str, family: str, base: str, cached: Path, n
     ))
     src, home = f"build/{base}", f"build/home-{base}"
     ssh(name, f"rm -rf ~/{src} ~/{home} && mkdir -p ~/{src} ~/{home}/assets/nets")
-    rsync([str(net)], f"{name}:{home}/assets/nets/reference.net", "-L")
+    rsync([str(net)], f"{name}:{home}/assets/nets/reference.nn", "-L")
     archive = subprocess.Popen(["git", "-C", str(repo), "archive", "--format=tar", commit], stdout=subprocess.PIPE)
     untar = subprocess.run(["ssh", *SSH_OPTS, name, f"tar -x -C ~/{src}"], stdin=archive.stdout,
                            capture_output=True, text=True)

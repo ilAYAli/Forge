@@ -250,7 +250,7 @@ class ForgeTests(unittest.TestCase):
             root = Path(tmp)
             target = root / "nn-actual-hash.nnue"
             target.write_bytes(b"net")
-            reference_link = root / "reference.net"
+            reference_link = root / "reference.nn"
             reference_link.symlink_to(target)
             database = root / "sprt.db"
             payload = {
@@ -289,11 +289,11 @@ class ForgeTests(unittest.TestCase):
             home_relative = "~/" + root.relative_to(Path.home()).as_posix()
             for name in ("enyo-28.1.3.nn", "enyo-28.2.1.nn", "enyo_8531c38", "enyo_b2e0968"):
                 (root / name).write_bytes(b"x")
-            (root / "reference.net").symlink_to(root / "enyo-28.2.1.nn")
+            (root / "reference.nn").symlink_to(root / "enyo-28.2.1.nn")
             (root / "reference").symlink_to(root / "enyo_b2e0968")
             (root / "candidate").symlink_to(root / "enyo_8531c38")
             manifest = root / "manifest.json"
-            # Planned while reference.net pointed at 28.1.3; it has moved since.
+            # Planned while reference.nn pointed at 28.1.3; it has moved since.
             manifest.write_text(json.dumps({"template": {"resolved_names": {
                 "reference_net": "enyo-28.1.3.nn", "reference": "enyo_b2e0968",
             }}}), encoding="utf-8")
@@ -308,7 +308,7 @@ class ForgeTests(unittest.TestCase):
                 "progress_totals": {"games": 1},
                 "commands": [{"command": (
                     f"sprt --candidate {home_relative}/candidate --candidate-net {home_relative}/enyo-28.1.3.nn "
-                    f"--reference {home_relative}/reference --reference-net {home_relative}/reference.net"
+                    f"--reference {home_relative}/reference --reference-net {home_relative}/reference.nn"
                 )}],
             }
 
@@ -4759,11 +4759,11 @@ console.log(JSON.stringify(orderDashboardRuns([
         with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
             root = Path(tmp)
             (root / "enyo-28.1.3.nn").write_bytes(b"net")
-            (root / "reference.net").symlink_to(root / "enyo-28.1.3.nn")
+            (root / "reference.nn").symlink_to(root / "enyo-28.1.3.nn")
             (root / "plain.nn").write_bytes(b"net")
             (root / "enyo_8531c38").write_text("#!/bin/sh\n", encoding="utf-8")
             engine_arg = "~/" + (root / "enyo_8531c38").relative_to(Path.home()).as_posix()
-            link_arg = "~/" + (root / "reference.net").relative_to(Path.home()).as_posix()
+            link_arg = "~/" + (root / "reference.nn").relative_to(Path.home()).as_posix()
             plain_arg = "~/" + (root / "plain.nn").relative_to(Path.home()).as_posix()
             template_path = ROOT / "templates" / "sprt.template.json"
             template = forge.load_template(template_path)
