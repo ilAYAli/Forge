@@ -274,17 +274,17 @@ class ScaleTests(unittest.TestCase):
             (root / "nets").mkdir()
             target = root / "nets" / "enyo-1.nn"
             target.write_text("net")
-            (root / "nets" / "candidate.net").symlink_to(target)
+            (root / "nets" / "candidate.nn").symlink_to(target)
             (root / "book.epd").write_text("book")
             run_dir = root / "r"
             run_dir.mkdir()
             (run_dir / "manifest.json").write_text(json.dumps({"requirements": {"inputs": [
                 {"name": "book", "path": str(root / "book.epd")},
-                {"name": "candidate net", "path": str(root / "nets" / "candidate.net")},
+                {"name": "candidate net", "path": str(root / "nets" / "candidate.nn")},
             ]}}))
             with mock.patch.object(cloud, "run_dir_for_name", return_value=run_dir):
                 paths = cloud.symlinked_inputs("r")
-            self.assertEqual(paths, [root / "nets" / "candidate.net", target.resolve()])
+            self.assertEqual(paths, [root / "nets" / "candidate.nn", target.resolve()])
 
     def test_run_engines_come_from_the_manifest(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
