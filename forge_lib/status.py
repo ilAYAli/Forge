@@ -6241,7 +6241,7 @@ def record_sprt_completion(payload: dict[str, Any]) -> None:
                 payload.get("run"),
                 payload.get("comment"),
                 Path(candidate_net).name if candidate_net else None,
-                Path(reference_net).name if reference_net else None,
+                Path(reference_net).resolve().name if reference_net else None,
                 Path(candidate_engine).name if candidate_engine else None,
                 requested_games,
                 games,

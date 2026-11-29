@@ -243,6 +243,44 @@ class ForgeTests(unittest.TestCase):
             self.assertEqual([10.0, 8.0], [row["elo"] for row in payload["rows"]])
             self.assertEqual([1, 2], [row["rank"] for row in payload["rows"]])
 
+    def test_sprt_completion_records_resolved_reference_net_name(self) -> None:
+        from forge_lib import status
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "nn-actual-hash.nnue"
+            target.write_bytes(b"net")
+            reference_link = root / "reference.net"
+            reference_link.symlink_to(target)
+            database = root / "sprt.db"
+            payload = {
+                "kind": "sprt",
+                "completed_at": "2026-08-12T10:00:00Z",
+                "run": "sprt-run",
+                "display": {"fields": ["elo=5", "games=1/1"]},
+                "progress_done": {"games": 1},
+                "progress_totals": {"games": 1},
+                "commands": [{
+                    "command": (
+                        f"sprt --candidate-net {target} --reference-net {reference_link} "
+                        "--candidate /engines/candidate --reference /engines/reference"
+                    )
+                }],
+            }
+
+            with mock.patch.object(status, "SPRT_DB_PATH", database):
+                status.record_sprt_completion(payload)
+
+            connection = sqlite3.connect(database)
+            try:
+                (reference_net,) = connection.execute(
+                    "SELECT reference_net FROM sprt"
+                ).fetchone()
+            finally:
+                connection.close()
+
+            self.assertEqual("nn-actual-hash.nnue", reference_net)
+
     def test_sprt_score_report_ignores_fixed_limit_results(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             database = Path(tmp) / "sprt.db"
