@@ -330,12 +330,80 @@ class ScaleTests(unittest.TestCase):
                 self.assertEqual(rsync.call_args.args[0], [str(real_sf.resolve())])
                 self.assertTrue(any(f"ln -sfn {real_sf.resolve()} {link}" in call.args[1] for call in ssh.call_args_list))
 
+    @staticmethod
+    def write_net(path: Path, arch: int) -> Path:
+        path.write_bytes(b"ENYONNUE" + (1).to_bytes(4, "little") + arch.to_bytes(4, "little") + b"weights")
+        return path
+
+    def test_reads_enyo_net_architecture(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual(cloud.enyo_net_arch(self.write_net(root / "a.nn", 28)), 28)
+            (root / "sf.nnue").write_bytes(b"\x00" * 32)
+            self.assertIsNone(cloud.enyo_net_arch(root / "sf.nnue"))
+            self.assertIsNone(cloud.enyo_net_arch(root / "missing.nn"))
+
+    def test_build_falls_back_to_a_net_the_commit_accepts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            nets = Path(tmp)
+            new = self.write_net(nets / "enyo-28.nn", 28)
+            old = self.write_net(nets / "enyo-26.nn", 26)
+            os.utime(old, (1, 1))
+            (nets / "reference.net").symlink_to(new)
+            pool = cloud.Pool(name="aws", engine_net=str(nets / "reference.net"))
+            used: list[Path] = []
+
+            def fake_build(_pool, _name, _family, _base, _cached, net, *, log):
+                used.append(net)
+                if enyo := cloud.enyo_net_arch(net):
+                    if enyo != 26:
+                        raise cloud.CloudError(f"x: {net} is not\n  format 1 / architecture 26 (bytes)")
+
+            with mock.patch.object(cloud, "_build_engine", side_effect=fake_build):
+                cloud.build_engine(pool, "aws-1", "c7a", "enyo_955c153", nets / "cache", log=lambda _m: None)
+            self.assertEqual(used, [new.resolve(), old.resolve()])
+
+    def test_build_prefers_the_runs_net_and_reraises_other_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            nets = Path(tmp)
+            run_net = self.write_net(nets / "enyo-28.1.3.nn", 28)
+            pool = cloud.Pool(name="aws", engine_net=str(self.write_net(nets / "reference.net", 27)))
+            with mock.patch.object(cloud, "_build_engine", side_effect=cloud.CloudError("bench mismatch")) as build:
+                with self.assertRaisesRegex(cloud.CloudError, "bench mismatch"):
+                    cloud.build_engine(pool, "aws-1", "c7a", "enyo_x", nets / "cache", log=lambda _m: None,
+                                       nets=[run_net])
+            self.assertEqual(build.call_args.args[5], run_net.resolve())
+
+    def test_run_nets_are_the_runs_enyo_inputs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            enyo = self.write_net(root / "enyo-28.1.3.nn", 28)
+            (root / "sf.nnue").write_bytes(b"\x00" * 32)
+            run_dir = root / "r"
+            run_dir.mkdir()
+            (run_dir / "manifest.json").write_text(json.dumps({"requirements": {"inputs": [
+                {"path": str(root / "book.epd")}, {"path": str(enyo)}, {"path": str(root / "sf.nnue")}]}}))
+            with mock.patch.object(cloud, "run_dir_for_name", return_value=run_dir):
+                self.assertEqual(cloud.run_nets("r"), [enyo])
+
     def test_release_run_never_raises(self) -> None:
         with mock.patch.object(cloud, "cloud_pools", return_value=POOLS), \
                 mock.patch.object(cloud, "list_instances", side_effect=cloud.CloudError("offline")):
             messages: list[str] = []
             self.assertEqual(cloud.release_run("r", log=messages.append), 0)
         self.assertIn("offline", messages[0])
+
+
+class BringUpTests(unittest.TestCase):
+    def test_bring_up_skips_the_pools_engine_links(self) -> None:
+        instance = cloud.Instance(id="i-1", name="aws-1", type="c7a.large", state="running", run="r",
+                                  lifecycle="on-demand", launched="t")
+        with mock.patch.object(cloud, "wait_ready", return_value="100.1.1.1"), \
+                mock.patch.object(cloud, "provision") as provision, \
+                mock.patch.object(cloud, "run_is_live", return_value=True), \
+                mock.patch.object(cloud, "join_run", return_value=True):
+            self.assertTrue(cloud.bring_up(cloud.Pool(name="aws"), instance, "r", log=lambda _m: None))
+        self.assertFalse(provision.call_args.kwargs["pool_engines"])
 
 
 if __name__ == "__main__":

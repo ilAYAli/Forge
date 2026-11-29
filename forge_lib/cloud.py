@@ -578,14 +578,78 @@ def _engine_lock(key: str) -> threading.Lock:
         return _engine_locks.setdefault(key, threading.Lock())
 
 
-def build_engine(pool: Pool, name: str, family: str, base: str, cached: Path, *, log: Callable[[str], None]) -> None:
+ENYO_NET_MAGIC = b"ENYONNUE"
+NET_ARCH_ERROR = re.compile(r"is not\s+format 1 / architecture (\d+)(?:-(\d+))?")
+
+
+def enyo_net_arch(path: Path) -> int | None:
+    """Architecture of a format-1 Enyo net (u32 LE at offset 12), else None."""
+    try:
+        with path.open("rb") as handle:
+            header = handle.read(16)
+    except OSError:
+        return None
+    if len(header) < 16 or header[:8] != ENYO_NET_MAGIC or int.from_bytes(header[8:12], "little") != 1:
+        return None
+    return int.from_bytes(header[12:16], "little")
+
+
+def nets_for_arch(directory: Path, low: int, high: int) -> list[Path]:
+    """Enyo nets in a directory with an architecture in [low, high], newest first."""
+    found: dict[Path, float] = {}
+    for path in directory.glob("*"):
+        real = path.resolve()
+        if real in found or not real.is_file():
+            continue
+        arch = enyo_net_arch(real)
+        if arch is not None and low <= arch <= high:
+            found[real] = real.stat().st_mtime
+    return sorted(found, key=lambda item: found[item], reverse=True)
+
+
+def build_engine(pool: Pool, name: str, family: str, base: str, cached: Path, *, log: Callable[[str], None],
+                 nets: list[Path] | None = None) -> None:
+    """Build enyo_<commit> on a cloud worker and cache the binary.
+
+    The build embeds a default net, which must be an architecture that
+    commit supports. The coordinator's reference.net moves on with new
+    architectures, so an older commit is tried with the run's own nets first,
+    then reference.net, then the newest net in its directory that the
+    commit's CMake accepts.
+    """
+    tried: set[Path] = set()
+    queue = [path.resolve() for path in [*(nets or []), expand_path(pool.engine_net)] if enyo_net_arch(path.resolve())]
+    error: CloudError | None = None
+    while queue:
+        net = queue.pop(0)
+        if net in tried:
+            continue
+        tried.add(net)
+        try:
+            _build_engine(pool, name, family, base, cached, net, log=log)
+            return
+        except CloudError as exc:
+            error = exc
+            match = NET_ARCH_ERROR.search(str(exc))
+            if not match:
+                raise
+            low = int(match.group(1))
+            high = int(match.group(2) or low)
+            log(f"{name}: {base} needs a net of architecture {low}-{high}; {net.name} is {enyo_net_arch(net)}")
+            queue.extend(path for path in nets_for_arch(expand_path(pool.engine_net).parent, low, high)
+                         if path not in tried)
+    raise error or CloudError(f"{name}: no Enyo net to build {base} with")
+
+
+def _build_engine(pool: Pool, name: str, family: str, base: str, cached: Path, net: Path, *,
+                  log: Callable[[str], None]) -> None:
     commit = base.removeprefix("enyo_")
     repo = expand_path(pool.engine_repo)
     check = subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", f"{commit}^{{commit}}"],
                            capture_output=True, text=True)
     if check.returncode != 0:
         raise CloudError(f"{base}: commit {commit} not found in {repo}")
-    log(f"{name}: building {base} for {family} (once; cached afterwards)")
+    log(f"{name}: building {base} for {family} with {net.name} (once; cached afterwards)")
     llvm = pool.llvm_version
     ssh(name, (
         f"command -v clang++-{llvm} >/dev/null && command -v cmake >/dev/null && test -d /usr/include/c++/14 || {{ "
@@ -597,7 +661,7 @@ def build_engine(pool: Pool, name: str, family: str, base: str, cached: Path, *,
     ))
     src, home = f"build/{base}", f"build/home-{base}"
     ssh(name, f"rm -rf ~/{src} ~/{home} && mkdir -p ~/{src} ~/{home}/assets/nets")
-    rsync([str(expand_path(pool.engine_net))], f"{name}:{home}/assets/nets/reference.net", "-L")
+    rsync([str(net)], f"{name}:{home}/assets/nets/reference.net", "-L")
     archive = subprocess.Popen(["git", "-C", str(repo), "archive", "--format=tar", commit], stdout=subprocess.PIPE)
     untar = subprocess.run(["ssh", *SSH_OPTS, name, f"tar -x -C ~/{src}"], stdin=archive.stdout,
                            capture_output=True, text=True)
@@ -621,7 +685,8 @@ def build_engine(pool: Pool, name: str, family: str, base: str, cached: Path, *,
     tmp.replace(cached)
 
 
-def install_engine(pool: Pool, name: str, family: str, path: Path, *, log: Callable[[str], None]) -> None:
+def install_engine(pool: Pool, name: str, family: str, path: Path, *, log: Callable[[str], None],
+                   nets: list[Path] | None = None) -> None:
     """Put an engine (a link or a binary) at the same path on a cloud worker.
 
     ``enyo_<commit>`` binaries are rebuilt for the cloud CPU (see
@@ -633,7 +698,7 @@ def install_engine(pool: Pool, name: str, family: str, path: Path, *, log: Calla
         cached = pool.state_dir / "engines" / family / base
         with _engine_lock(f"{family}/{base}"):
             if not cached.exists():
-                build_engine(pool, name, family, base, cached, log=log)
+                build_engine(pool, name, family, base, cached, log=log, nets=nets)
         ssh(name, f"mkdir -p {shlex.quote(str(target.parent))}")
         rsync([str(cached)], f"{name}:{target}")
     else:
@@ -650,7 +715,26 @@ def install_engines(pool: Pool, name: str, family: str, *, log: Callable[[str], 
         if not link.is_symlink():
             log(f"{name}: skip {raw} (not an engine link)")
             continue
-        install_engine(pool, name, family, link, log=log)
+        try:
+            install_engine(pool, name, family, link, log=log)
+        except CloudError as exc:
+            log(f"{name}: skip {raw}: {exc}")
+
+
+def run_nets(run: str) -> list[Path]:
+    """Enyo nets a run uses (its inputs), to embed when building its engines."""
+    try:
+        manifest = read_json(run_dir_for_name(run) / "manifest.json")
+    except (OSError, ValueError):
+        return []
+    requirements = manifest.get("requirements") if isinstance(manifest, dict) else None
+    inputs = requirements.get("inputs") if isinstance(requirements, dict) else None
+    nets = []
+    for item in inputs if isinstance(inputs, list) else []:
+        raw = item.get("path") if isinstance(item, dict) else None
+        if raw and enyo_net_arch(expand_path(str(raw)).resolve()) is not None:
+            nets.append(expand_path(str(raw)))
+    return nets
 
 
 def run_engines(run: str) -> list[Path]:
@@ -676,7 +760,8 @@ def run_engines(run: str) -> list[Path]:
     return paths
 
 
-def provision(pool: Pool, instance: Instance, ip: str, *, log: Callable[[str], None]) -> None:
+def provision(pool: Pool, instance: Instance, ip: str, *, log: Callable[[str], None],
+              pool_engines: bool = True) -> None:
     coordinator = (tailscale_status().get("Self") or {}).get("DNSName", "").rstrip(".")
     if not coordinator:
         raise CloudError("the coordinator has no Tailscale DNS name")
@@ -696,7 +781,8 @@ def provision(pool: Pool, instance: Instance, ip: str, *, log: Callable[[str], N
     paths = [str(expand_path(item)) for item in pool.sync if expand_path(item).exists()]
     if paths:
         rsync(paths, f"{instance.name}:/", "--relative", "--omit-dir-times")
-    install_engines(pool, instance.name, instance.type.split(".", 1)[0], log=log)
+    if pool_engines:
+        install_engines(pool, instance.name, instance.type.split(".", 1)[0], log=log)
 
 
 # --- Scaling -----------------------------------------------------------------
@@ -756,8 +842,9 @@ def sync_run_inputs(instance: Instance, run: str) -> None:
 def join_run(pool: Pool, instance: Instance, run: str, *, log: Callable[[str], None]) -> bool:
     sync_run_inputs(instance, run)
     family = instance.type.split(".", 1)[0]
+    nets = run_nets(run)
     for engine in run_engines(run):
-        install_engine(pool, instance.name, family, engine, log=log)
+        install_engine(pool, instance.name, family, engine, log=log, nets=nets)
     for attempt in range(6):
         result = forge_cli("worker", "set", f"{instance.name}={pool.worker_profile}:max", run, "--no-notify")
         if result.returncode == 0:
@@ -772,7 +859,9 @@ def join_run(pool: Pool, instance: Instance, run: str, *, log: Callable[[str], N
 def bring_up(pool: Pool, instance: Instance, run: str, *, log: Callable[[str], None]) -> bool:
     try:
         ip = wait_ready(pool, instance, log=log)
-        provision(pool, instance, ip, log=log)
+        # Only the engines the run names (join_run): the pool's candidate and
+        # reference links may point at builds the run never plays.
+        provision(pool, instance, ip, log=log, pool_engines=False)
         if not run_is_live(run):
             log(f"{instance.name}: {run} is no longer active; terminating")
             terminate(pool, [instance.id])
