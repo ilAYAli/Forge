@@ -381,9 +381,9 @@ class ForgeTests(unittest.TestCase):
                     # nn-1a298 played as the candidate against the Enyo net.
                     (1, "2026-11-29 16:25", "nn-1a298aa575a0.nnue", "enyo-28.1.3.nn", 33.6,
                      "enyo_8531c38", "enyo_8531c38", "flipped", "nodes=25000"),
-                    (2, "2026-11-28 19:22", "enyo-28.0.0-rc1.nn", "nn-1a298aa575a0.nnue", -47.5,
+                    (2, "2026-11-28 19:22", "enyo-28.0.0.nn", "nn-1a298aa575a0.nnue", -47.5,
                      "enyo_00d73ad", "enyo_00d73ad", "direct", "nodes=25000"),
-                    (3, "2026-11-28 18:35", "enyo-28.0.0-rc1.nn", "nn-1a298aa575a0.nnue", -107.3,
+                    (3, "2026-11-28 18:35", "enyo-28.0.0.nn", "nn-1a298aa575a0.nnue", -107.3,
                      "enyo_00d73ad", "stockfish", "gauge", "nodes=25000"),
                 ],
             )
@@ -401,7 +401,7 @@ class ForgeTests(unittest.TestCase):
 
             same = [
                 ("flipped", -33.6, "enyo_8531c38", "enyo-28.1.3.nn", "enyo_8531c38", "nn-1a298aa575a0.nnue"),
-                ("direct", -47.5, "enyo_00d73ad", "enyo-28.0.0-rc1.nn", "enyo_00d73ad", "nn-1a298aa575a0.nnue"),
+                ("direct", -47.5, "enyo_00d73ad", "enyo-28.0.0.nn", "enyo_00d73ad", "nn-1a298aa575a0.nnue"),
             ]
             self.assertEqual(same, rows(reference_engine="same"))
             self.assertEqual(["flipped"], [row[0] for row in rows(reference_engine="same", candidate_net="enyo-28.1")])
