@@ -2390,6 +2390,7 @@ _SPRT_REPORT_HTML = r"""<!DOCTYPE html>
         reference_engine:document.querySelector('#reference-engine').value,
         tc:document.querySelector('#tc').value,
         limit:'1000'});
+      if (keepView) p.set('group_by','net');
       if (document.querySelector('#show-runs').checked) p.set('verbose','1');
       return p;
     }
@@ -2458,7 +2459,8 @@ _SPRT_REPORT_HTML = r"""<!DOCTYPE html>
       try { return localStorage.getItem(FILTERS_KEY) || ''; } catch(error) { return ''; }
     }
     // The nets view is one fixed test: each net against nn-1a298 at 25k nodes,
-    // the same engine on both sides. Editing a filter leaves it.
+    // the same engine on both sides, each net's latest result. Editing a
+    // filter leaves it.
     const NETS_VIEW={reference_net:'__FORGE_SPRT_DEFAULT_REFERENCE_NET__', candidate_net:'*', engine:'*',
       reference_engine:'same', tc:'nodes=25000'};
     const netsView=new URLSearchParams(location.search).get('view')==='nets';
@@ -3362,6 +3364,7 @@ def _api_sprt_score(query: str) -> bytes:
         engine=value("engine", SPRT_DEFAULT_ENGINE_FILTER),
         reference_engine=value("reference_engine", SPRT_DEFAULT_REFERENCE_ENGINE),
         tc=value("tc", SPRT_DEFAULT_TC_FILTER),
+        group_by=value("group_by", "candidate"),
         min_games=int(value("min_games", "1500")),
         limit=int(value("limit", "20")),
     )

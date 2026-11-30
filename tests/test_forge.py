@@ -406,6 +406,22 @@ class ForgeTests(unittest.TestCase):
             self.assertEqual(same, rows(reference_engine="same"))
             self.assertEqual(["flipped"], [row[0] for row in rows(reference_engine="same", candidate_net="enyo-28.1")])
             self.assertEqual(["gauge"], [row[0] for row in rows(reference_engine="stockfish")])
+            connection = sqlite3.connect(database)
+            connection.execute(
+                "INSERT INTO sprt VALUES (4, '2026-11-30 08:29', 'enyo-28.1.3.nn', 'nn-1a298aa575a0.nnue', "
+                "-32.1, 'enyo_b2e0968', 'enyo_b2e0968', 2000, 'newer-engine', 'nodes=25000')"
+            )
+            connection.commit()
+            connection.close()
+            self.assertEqual(["direct", "flipped", "newer-engine"],
+                             [row[0] for row in sorted(rows(reference_engine="same"), key=lambda row: row[0])])
+            self.assertEqual(
+                [("newer-engine", -32.1, "enyo_b2e0968"), ("direct", -47.5, "enyo_00d73ad")],
+                [row[:3] for row in rows(reference_engine="same", group_by="net")],
+            )
+            with self.assertRaisesRegex(ValueError, "group_by"):
+                rows(group_by="engine")
+
             # A filter both nets match leaves every row as recorded.
             self.assertIn(
                 ("flipped", 33.6, "enyo_8531c38", "nn-1a298aa575a0.nnue", "enyo_8531c38", "enyo-28.1.3.nn"),
@@ -564,6 +580,7 @@ class ForgeTests(unittest.TestCase):
             self.assertIn('<a id="tab-nets" class="top-tab" href="/reports/sprt?view=nets">nets</a>', web._SPRT_REPORT_HTML)
             self.assertIn("reference_net:'nn-1a298aa575a0.nnue', candidate_net:'*', engine:'*',", web._SPRT_REPORT_HTML)
             self.assertIn("reference_engine:'same', tc:'nodes=25000'", web._SPRT_REPORT_HTML)
+            self.assertIn("if (keepView) p.set('group_by','net');", web._SPRT_REPORT_HTML)
             self.assertIn("new URLSearchParams(location.search || savedFilters())", web._SPRT_REPORT_HTML)
             self.assertNotIn('data-view="runs"', web._SPRT_REPORT_HTML)
             self.assertIn('id="show-runs" type="checkbox"', web._SPRT_REPORT_HTML)

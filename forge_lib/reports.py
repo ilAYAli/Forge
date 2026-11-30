@@ -18,6 +18,13 @@ SPRT_DEFAULT_REFERENCE_ENGINE = "stockfish"
 SPRT_DEFAULT_TC_FILTER = "timed"
 # Reference engine filter: the candidate's own engine on the reference side.
 SPRT_REFERENCE_ENGINE_SAME = "same"
+# What one ranked row stands for: its latest result is shown. "candidate" is
+# an engine and net against a reference engine; "net" is a net against the
+# reference net, whichever engine played it most recently.
+SPRT_GROUPS = {
+    "candidate": "engine, candidate_net, reference_engine",
+    "net": "candidate_net, reference_net",
+}
 
 
 def sprt_report_db_path() -> Path:
@@ -92,6 +99,7 @@ def sprt_score_report(
     engine: str = SPRT_DEFAULT_ENGINE_FILTER,
     reference_engine: str = SPRT_DEFAULT_REFERENCE_ENGINE,
     tc: str = SPRT_DEFAULT_TC_FILTER,
+    group_by: str = "candidate",
     min_games: int = 1500,
     limit: int = 20,
     show_run: bool = False,
@@ -101,6 +109,8 @@ def sprt_score_report(
         raise ValueError("min_games must be non-negative")
     if limit < 1 or limit > 1000:
         raise ValueError("limit must be between 1 and 1000")
+    if group_by not in SPRT_GROUPS:
+        raise ValueError(f"group_by must be one of {', '.join(SPRT_GROUPS)}")
     path = db_path or sprt_report_db_path()
     if not path.is_file():
         raise FileNotFoundError(f"SPRT database not found: {path}")
@@ -160,8 +170,7 @@ def sprt_score_report(
     # A result whose candidate net is the reference net (nn-1a298 played as
     # the candidate against an Enyo net) is turned around: names swapped and
     # the Elo negated, so every row reads as the candidate net against the
-    # reference net. Then the latest result per candidate (engine + net),
-    # reference engine and tc.
+    # reference net. Then the latest result per group (SPRT_GROUPS) and tc.
     query = f"""
         WITH result AS (
             SELECT id, date, run, games, {tc_column}, elo, engine, reference_engine,
@@ -183,7 +192,7 @@ def sprt_score_report(
                tc, games, date, run
         FROM (
             SELECT *, ROW_NUMBER() OVER (
-                PARTITION BY engine, candidate_net, reference_engine, tc
+                PARTITION BY {SPRT_GROUPS[group_by]}, tc
                 ORDER BY date DESC, id DESC
             ) AS candidate_rank
             FROM side
@@ -216,6 +225,7 @@ def sprt_score_report(
             "engine": engine_filter_value,
             "reference_engine": reference_engine_value,
             "tc": tc_value,
+            "group_by": group_by,
             "min_games": min_games,
             "limit": limit,
         },
@@ -253,6 +263,7 @@ def cmd_report(args: argparse.Namespace) -> int:
         engine=args.engine or "",
         reference_engine=args.reference_engine or "",
         tc=args.tc or "",
+        group_by=args.group_by,
         min_games=args.min_games,
         limit=args.limit,
     )

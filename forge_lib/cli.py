@@ -476,6 +476,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--tc", default=SPRT_DEFAULT_TC_FILTER,
         help="'timed' for clock games only, or a tc shell wildcard such as '10+0.1', 'nodes=25000' or '*'.",
     )
+    report.add_argument(
+        "--group-by", choices=("candidate", "net"), default="candidate",
+        help="Rank each engine and net ('candidate') or each net by its latest result ('net').",
+    )
     report.add_argument("--min-games", type=int, default=1500)
     report.add_argument("--limit", type=int, default=20)
     report.add_argument("--json", action="store_true")
