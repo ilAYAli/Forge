@@ -3882,9 +3882,13 @@ def cmd_worker_set(args: argparse.Namespace) -> int:
     coordinator_runs = configured_coordinator_runs()
     if coordinator_runs and status_can_delegate(args.run):
         return run_worker_control_on_coordinator("set", args, coordinator_runs)
-    from .cloud import cloud_pools, parse_cloud_entry, spawn_scale, cloud_log_path
+    from .cloud import cloud_log_path, cloud_pool_name, cloud_pools, parse_cloud_entry, spawn_scale
 
-    cloud_request = parse_cloud_entry(str(args.worker), cloud_pools())
+    pools = cloud_pools()
+    cloud_request = parse_cloud_entry(str(args.worker), pools)
+    if cloud_request is None and (pool := cloud_pool_name(str(args.worker), pools)):
+        # Never fall through to a host limit for a pool (it is not a host).
+        raise SystemExit(f"worker set: {args.worker}: give {pool}:CORES, {pool}:0 or {pool}:max")
     if cloud_request is not None:
         pool_name, cores = cloud_request
         for run_name, _manifest_path, _workers_path in worker_run_paths(args.run, lease_seconds=args.lease_seconds):

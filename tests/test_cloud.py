@@ -118,8 +118,36 @@ class CloudEntryTests(unittest.TestCase):
     def test_bare_pool_uses_its_cores(self) -> None:
         self.assertEqual(cloud.parse_cloud_entry("aws", {"aws": cloud.Pool(name="aws", cores=64)}), ("aws", 64))
 
+    def test_percent_shares(self) -> None:
+        self.assertEqual(cloud.parse_cloud_entry("aws:0%", POOLS), ("aws", 0))
+        self.assertEqual(cloud.parse_cloud_entry("aws:100%", POOLS), ("aws", None))
+        with self.assertRaises(SystemExit):
+            cloud.parse_cloud_entry("aws:50%", POOLS)
+
+    def test_worker_set_never_limits_a_pool_as_a_host(self) -> None:
+        import argparse
+        args = argparse.Namespace(worker="aws:lots", run=None, lease_seconds=600)
+        with mock.patch.object(workers, "configured_coordinator_runs", return_value=None), \
+                mock.patch.object(cloud, "cloud_pools", return_value=POOLS), \
+                mock.patch.object(workers, "set_host_limit") as set_host_limit:
+            with self.assertRaises(SystemExit):
+                workers.cmd_worker_set(args)
+        set_host_limit.assert_not_called()
+
+    def test_worker_set_zero_percent_scales_the_pool_down(self) -> None:
+        import argparse
+        args = argparse.Namespace(worker="aws:0%", run="r", lease_seconds=600)
+        with mock.patch.object(workers, "configured_coordinator_runs", return_value=None), \
+                mock.patch.object(cloud, "cloud_pools", return_value=POOLS), \
+                mock.patch.object(workers, "worker_run_paths", return_value=[("r", Path("m"), Path("w"))]), \
+                mock.patch.object(cloud, "spawn_scale") as spawn, \
+                mock.patch.object(workers, "set_host_limit") as set_host_limit:
+            self.assertEqual(workers.cmd_worker_set(args), 0)
+        spawn.assert_called_once_with("aws", 0, "r")
+        set_host_limit.assert_not_called()
+
     def test_hosts_and_unknown_pools_are_not_cloud_entries(self) -> None:
-        for entry in ("pwa-llm", "pwa-llm:8", "aws:50%", "gcp:64", "aws=linux:4"):
+        for entry in ("pwa-llm", "pwa-llm:8", "gcp:64", "aws=linux:4"):
             self.assertIsNone(cloud.parse_cloud_entry(entry, POOLS), entry)
 
     def test_splits_cloud_entries_from_hosts(self) -> None:

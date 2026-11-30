@@ -63,7 +63,7 @@ SSH_OPTS = [
     "-o", "UserKnownHostsFile=/dev/null",
     "-o", "LogLevel=ERROR",
 ]
-ENTRY_RE = re.compile(r"^(?P<pool>[A-Za-z][\w-]*)(?::(?P<cores>\d+|max))?$")
+ENTRY_RE = re.compile(r"^(?P<pool>[A-Za-z][\w-]*)(?::(?P<cores>\d+%?|max))?$")
 CLOUD_KEYS = ("profile", "region", "family", "market", "worker_profile", "user", "tailscale_key",
               "engine_repo", "engine_net")
 ENGINE_COMMANDS = ("candidate", "reference")
@@ -174,7 +174,21 @@ def parse_cloud_entry(entry: str, pools: dict[str, Pool]) -> tuple[str, int | No
         if pool.cores is None:
             raise SystemExit(f"cloud: {pool.name}: set \"cores\" in workers.json or ask for {pool.name}:N")
         return pool.name, pool_request(pool)
+    if cores.endswith("%"):
+        # Host-style shares: 0% removes the pool's workers, 100% is the quota.
+        percent = int(cores[:-1])
+        if percent == 0:
+            return match["pool"], 0
+        if percent == 100:
+            return match["pool"], None
+        raise SystemExit(f"cloud: {entry}: give {match['pool']}:CORES, {match['pool']}:0 or {match['pool']}:max")
     return match["pool"], None if cores == "max" else int(cores)
+
+
+def cloud_pool_name(entry: str, pools: dict[str, Pool]) -> str | None:
+    """The pool an entry names, however malformed (aws:50x), else None."""
+    name = entry.strip().split(":", 1)[0].split("=", 1)[0]
+    return name if name in pools else None
 
 
 def split_cloud_entries(
