@@ -367,6 +367,51 @@ class ForgeTests(unittest.TestCase):
 
             self.assertEqual([10.0, 8.0], [row["elo"] for row in payload["rows"]])
 
+    def test_sprt_score_report_reads_net_comparisons_from_the_candidate_net_side(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            database = Path(tmp) / "sprt.db"
+            connection = sqlite3.connect(database)
+            connection.execute(
+                "CREATE TABLE sprt (id INTEGER PRIMARY KEY, date TEXT, candidate_net TEXT, reference_net TEXT, "
+                "elo REAL, engine TEXT, reference_engine TEXT, games INTEGER, run TEXT, tc TEXT)"
+            )
+            connection.executemany(
+                "INSERT INTO sprt VALUES (?, ?, ?, ?, ?, ?, ?, 2000, ?, ?)",
+                [
+                    # nn-1a298 played as the candidate against the Enyo net.
+                    (1, "2026-11-29 16:25", "nn-1a298aa575a0.nnue", "enyo-28.1.3.nn", 33.6,
+                     "enyo_8531c38", "enyo_8531c38", "flipped", "nodes=25000"),
+                    (2, "2026-11-28 19:22", "enyo-28.0.0-rc1.nn", "nn-1a298aa575a0.nnue", -47.5,
+                     "enyo_00d73ad", "enyo_00d73ad", "direct", "nodes=25000"),
+                    (3, "2026-11-28 18:35", "enyo-28.0.0-rc1.nn", "nn-1a298aa575a0.nnue", -107.3,
+                     "enyo_00d73ad", "stockfish", "gauge", "nodes=25000"),
+                ],
+            )
+            connection.commit()
+            connection.close()
+
+            def rows(**kwargs) -> list[tuple]:
+                payload = forge.sprt_score_report(
+                    tc="nodes=25000", min_games=0, show_run=True, db_path=database, **kwargs
+                )
+                return [
+                    (row["run"], row["elo"], row["candidate"], row["candidate_net"], row["reference"], row["reference_net"])
+                    for row in payload["rows"]
+                ]
+
+            same = [
+                ("flipped", -33.6, "enyo_8531c38", "enyo-28.1.3.nn", "enyo_8531c38", "nn-1a298aa575a0.nnue"),
+                ("direct", -47.5, "enyo_00d73ad", "enyo-28.0.0-rc1.nn", "enyo_00d73ad", "nn-1a298aa575a0.nnue"),
+            ]
+            self.assertEqual(same, rows(reference_engine="same"))
+            self.assertEqual(["flipped"], [row[0] for row in rows(reference_engine="same", candidate_net="enyo-28.1")])
+            self.assertEqual(["gauge"], [row[0] for row in rows(reference_engine="stockfish")])
+            # A filter both nets match leaves every row as recorded.
+            self.assertIn(
+                ("flipped", 33.6, "enyo_8531c38", "nn-1a298aa575a0.nnue", "enyo_8531c38", "enyo-28.1.3.nn"),
+                rows(reference_engine="*", reference_net=".*"),
+            )
+
     def test_sprt_score_report_filters_by_tc(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             database = Path(tmp) / "sprt.db"
@@ -507,7 +552,7 @@ class ForgeTests(unittest.TestCase):
             self.assertIn('href="/reports/sprt"', web._HTML)
             self.assertIn("String(r.kind || '').toLowerCase() === 'sprt'", web._HTML)
             self.assertIn('<a class="top-tab active" href="/">runs</a>', web._HTML)
-            self.assertIn('<a class="top-tab active" href="/reports/sprt">SPRT scores</a>', web._SPRT_REPORT_HTML)
+            self.assertIn('<a id="tab-scores" class="top-tab active" href="/reports/sprt">SPRT scores</a>', web._SPRT_REPORT_HTML)
             self.assertIn('id="reference" placeholder="nn-*.nnue" value="nn-1a298aa575a0.nnue"', web._SPRT_REPORT_HTML)
             self.assertIn('id="reference-engine" value="stockfish"', web._SPRT_REPORT_HTML)
             self.assertIn('id="candidate" value="*"', web._SPRT_REPORT_HTML)
@@ -515,6 +560,10 @@ class ForgeTests(unittest.TestCase):
             self.assertIn('id="tc" placeholder="timed, nodes=25000, *" value="timed"', web._SPRT_REPORT_HTML)
             self.assertIn("tc:document.querySelector('#tc').value", web._SPRT_REPORT_HTML)
             self.assertIn("localStorage.setItem(FILTERS_KEY, p.toString())", web._SPRT_REPORT_HTML)
+            self.assertIn('<a class="top-tab" href="/reports/sprt?view=nets">nets</a>', web._HTML)
+            self.assertIn('<a id="tab-nets" class="top-tab" href="/reports/sprt?view=nets">nets</a>', web._SPRT_REPORT_HTML)
+            self.assertIn("reference_net:'nn-1a298aa575a0.nnue', candidate_net:'*', engine:'*',", web._SPRT_REPORT_HTML)
+            self.assertIn("reference_engine:'same', tc:'nodes=25000'", web._SPRT_REPORT_HTML)
             self.assertIn("new URLSearchParams(location.search || savedFilters())", web._SPRT_REPORT_HTML)
             self.assertNotIn('data-view="runs"', web._SPRT_REPORT_HTML)
             self.assertIn('id="show-runs" type="checkbox"', web._SPRT_REPORT_HTML)

@@ -347,7 +347,7 @@ _HTML = r"""<!DOCTYPE html>
   <div id="err"></div>
   <header>
     <div id="dot"></div>
-    <nav class="top-tabs"><a class="top-tab active" href="/">runs</a><a class="top-tab" href="/reports/sprt">SPRT scores</a></nav>
+    <nav class="top-tabs"><a class="top-tab active" href="/">runs</a><a class="top-tab" href="/reports/sprt">SPRT scores</a><a class="top-tab" href="/reports/sprt?view=nets">nets</a></nav>
     <span id="coord"></span>
     <span id="ts">Loading…</span>
     <button id="inactive" class="top-btn" type="button" onclick="toggleInactiveRuns()" title="Show or hide paginated run history">history on</button>
@@ -2367,7 +2367,7 @@ _SPRT_REPORT_HTML = r"""<!DOCTYPE html>
   </style>
 </head>
 <body>
-  <header><nav class="top-tabs"><a class="top-tab" href="/">runs</a><a class="top-tab active" href="/reports/sprt">SPRT scores</a></nav><span id="state">loading…</span><label class="verbose"><input id="show-runs" type="checkbox">verbose</label></header>
+  <header><nav class="top-tabs"><a class="top-tab" href="/">runs</a><a id="tab-scores" class="top-tab active" href="/reports/sprt">SPRT scores</a><a id="tab-nets" class="top-tab" href="/reports/sprt?view=nets">nets</a></nav><span id="state">loading…</span><label class="verbose"><input id="show-runs" type="checkbox">verbose</label></header>
   <main>
     <form id="filters">
       <label>candidate<input id="engine" value="__FORGE_SPRT_DEFAULT_ENGINE_FILTER__"></label>
@@ -2437,23 +2437,40 @@ _SPRT_REPORT_HTML = r"""<!DOCTYPE html>
     document.querySelector('#filters').onsubmit=event=>{event.preventDefault();load();};
     let typingTimer=null;
     document.querySelectorAll('#filters input').forEach(input=>input.oninput=()=>{
+      if (keepView) {
+        keepView=null;
+        document.querySelector('#tab-nets').classList.remove('active');
+        document.querySelector('#tab-scores').classList.add('active');
+      }
       clearTimeout(typingTimer); typingTimer=setTimeout(load,300);
     });
     document.querySelector('#show-runs').onchange=()=>{remember(params()); render();};
     // The URL carries the filters for sharing; the browser keeps the last ones
     // so the tab link reopens the page as it was left.
     const FILTERS_KEY='forge-sprt-filters';
+    let keepView=null;
     function remember(p) {
+      if (keepView) { history.replaceState(null,'',`?${keepView}`); return; }
       history.replaceState(null,'',`?${p}`);
       try { localStorage.setItem(FILTERS_KEY, p.toString()); } catch(error) {}
     }
     function savedFilters() {
       try { return localStorage.getItem(FILTERS_KEY) || ''; } catch(error) { return ''; }
     }
-    const initial=new URLSearchParams(location.search || savedFilters());
+    // The nets view is one fixed test: each net against nn-1a298 at 25k nodes,
+    // the same engine on both sides. Editing a filter leaves it.
+    const NETS_VIEW={reference_net:'__FORGE_SPRT_DEFAULT_REFERENCE_NET__', candidate_net:'*', engine:'*',
+      reference_engine:'same', tc:'nodes=25000'};
+    const netsView=new URLSearchParams(location.search).get('view')==='nets';
+    if (netsView) {
+      document.querySelector('#tab-nets').classList.add('active');
+      document.querySelector('#tab-scores').classList.remove('active');
+    }
+    const initial=netsView ? new URLSearchParams(NETS_VIEW) : new URLSearchParams(location.search || savedFilters());
     for (const [key,id] of [['reference_net','reference'],['candidate_net','candidate'],['engine','engine'],['reference_engine','reference-engine'],['tc','tc']])
       if(initial.has(key)) document.querySelector(`#${id}`).value=initial.get(key);
     document.querySelector('#show-runs').checked=initial.get('verbose')==='1';
+    if (netsView) keepView='view=nets';
     load();
   </script>
 </body>

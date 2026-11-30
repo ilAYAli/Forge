@@ -469,7 +469,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     report.add_argument(
         "--reference-engine", default=SPRT_DEFAULT_REFERENCE_ENGINE,
-        help="Reference engine basename or shell wildcard pattern; '*' selects all reference engines.",
+        help="Reference engine basename or shell wildcard pattern; '*' selects all reference engines, "
+        "'same' only results where the candidate's engine also played the reference side.",
     )
     report.add_argument(
         "--tc", default=SPRT_DEFAULT_TC_FILTER,

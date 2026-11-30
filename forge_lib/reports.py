@@ -16,6 +16,8 @@ SPRT_DEFAULT_REFERENCE_NET = "nn-1a298aa575a0.nnue"
 SPRT_DEFAULT_ENGINE_FILTER = "*"
 SPRT_DEFAULT_REFERENCE_ENGINE = "stockfish"
 SPRT_DEFAULT_TC_FILTER = "timed"
+# Reference engine filter: the candidate's own engine on the reference side.
+SPRT_REFERENCE_ENGINE_SAME = "same"
 
 
 def sprt_report_db_path() -> Path:
@@ -105,24 +107,18 @@ def sprt_score_report(
 
     reference_filter, reference_re = reference_pattern(reference_net)
     candidate_filter_value, candidate_like = candidate_filter(candidate_net)
-    where = ["reference_net REGEXP ?", "candidate_net LIKE ?"]
-    params: list[Any] = [reference_filter, candidate_like]
     engine_filter_value, engine_like = engine_filter(engine)
-    where.append("engine LIKE ?")
-    params.append(engine_like)
     reference_engine_value, reference_engine_like = engine_filter(reference_engine)
-    if reference_engine_value == "*":
-        # '*' also selects results recorded before the reference engine was.
-        where.append("(reference_engine LIKE ? OR reference_engine IS NULL)")
-    else:
-        where.append("reference_engine LIKE ?")
-    params.append(reference_engine_like)
+    tc_value, tc_like = tc_filter(tc)
+
+    # Filters on the result itself, before a row is turned around.
+    where: list[str] = []
+    params: list[Any] = []
     if min_games:
         where.append("games >= ?")
         params.append(min_games)
     connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     table_columns = {row[1] for row in connection.execute("PRAGMA table_info(sprt)")}
-    tc_value, tc_like = tc_filter(tc)
     has_tc = "tc" in table_columns
     if has_tc:
         if tc_value == SPRT_DEFAULT_TC_FILTER:
@@ -140,29 +136,64 @@ def sprt_score_report(
         where.append("(candidate_options IS NULL OR candidate_options = '')")
     if "suspect" in table_columns:
         where.append("suspect IS NULL")
-    predicate = " AND ".join(where)
+    result_predicate = " AND ".join(where) or "1"
+
+    # Filters on the sides, after a row is seen from the candidate's side.
+    side_where = ["reference_net REGEXP ?", "candidate_net LIKE ?", "engine LIKE ?"]
+    side_params: list[Any] = [reference_filter, candidate_like, engine_like]
+    if reference_engine_value == SPRT_REFERENCE_ENGINE_SAME:
+        # The same engine on both sides: the result compares the nets alone.
+        side_where.append("reference_engine = engine")
+    elif reference_engine_value == "*":
+        # '*' also selects results recorded before the reference engine was.
+        side_where.append("(reference_engine LIKE ? OR reference_engine IS NULL)")
+        side_params.append(reference_engine_like)
+    else:
+        side_where.append("reference_engine LIKE ?")
+        side_params.append(reference_engine_like)
+    side_predicate = " AND ".join(side_where)
 
     columns = ["rank", "elo", "candidate", "candidate_net", "reference", "reference_net", "tc", "games", "date"]
     if show_run:
         columns.append("run")
-    # The latest result per candidate (engine + net), reference engine and tc.
+    tc_column = "tc" if has_tc else "NULL AS tc"
+    # A result whose candidate net is the reference net (nn-1a298 played as
+    # the candidate against an Enyo net) is turned around: names swapped and
+    # the Elo negated, so every row reads as the candidate net against the
+    # reference net. Then the latest result per candidate (engine + net),
+    # reference engine and tc.
     query = f"""
+        WITH result AS (
+            SELECT id, date, run, games, {tc_column}, elo, engine, reference_engine,
+                   candidate_net, reference_net,
+                   (NOT REGEXP(?, reference_net) AND REGEXP(?, candidate_net)) AS flipped
+            FROM sprt
+            WHERE {result_predicate}
+        ), side AS (
+            SELECT id, date, run, games, tc, flipped,
+                   CASE WHEN flipped THEN -elo ELSE elo END AS elo,
+                   CASE WHEN flipped THEN reference_engine ELSE engine END AS engine,
+                   CASE WHEN flipped THEN engine ELSE reference_engine END AS reference_engine,
+                   CASE WHEN flipped THEN reference_net ELSE candidate_net END AS candidate_net,
+                   CASE WHEN flipped THEN candidate_net ELSE reference_net END AS reference_net
+            FROM result
+        )
         SELECT ROW_NUMBER() OVER (ORDER BY elo DESC) AS rank,
                elo, engine AS candidate, candidate_net, reference_engine AS reference, reference_net,
-               {"tc" if has_tc else "NULL AS tc"}, games, date, run
+               tc, games, date, run
         FROM (
             SELECT *, ROW_NUMBER() OVER (
-                PARTITION BY engine, candidate_net, reference_engine{", tc" if has_tc else ""}
+                PARTITION BY engine, candidate_net, reference_engine, tc
                 ORDER BY date DESC, id DESC
             ) AS candidate_rank
-            FROM sprt
-            WHERE {predicate}
+            FROM side
+            WHERE {side_predicate}
         )
         WHERE candidate_rank = 1
         ORDER BY elo DESC
         LIMIT ?
     """
-    params.append(limit)
+    params = [reference_filter, reference_filter, *params, *side_params, limit]
 
     connection.row_factory = sqlite3.Row
     connection.create_function(
