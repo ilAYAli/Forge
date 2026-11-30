@@ -2348,7 +2348,7 @@ _SPRT_REPORT_HTML = r"""<!DOCTYPE html>
     label { display:grid; gap:3px; color:var(--dim); font-size:11px; }
     .verbose { display:flex; align-items:center; gap:5px; margin-left:14px; color:var(--dim); font-size:12px; cursor:pointer; }
     .verbose input { width:auto; margin:0; padding:0; }
-    input,button { font:12px var(--font); color:var(--text); background:var(--bg3);
+    input,button,select { font:12px var(--font); color:var(--text); background:var(--bg3);
       border:1px solid var(--border); border-radius:4px; padding:5px 7px; }
     input { width:190px; } input.small { width:85px; }
     button { cursor:pointer; } button:hover,button.active { color:var(--yel); border-color:var(--yel); }
@@ -2375,6 +2375,7 @@ _SPRT_REPORT_HTML = r"""<!DOCTYPE html>
       <label>reference<input id="reference-engine" value="__FORGE_SPRT_DEFAULT_REFERENCE_ENGINE__"></label>
       <label>reference net regexp<input id="reference" placeholder="nn-*.nnue" value="__FORGE_SPRT_DEFAULT_REFERENCE_NET__"></label>
       <label>tc<input id="tc" placeholder="timed, nodes=25000, *" value="__FORGE_SPRT_DEFAULT_TC__"></label>
+      <label>latest per<select id="group"><option value="candidate">engine + net</option><option value="net">net</option></select></label>
     </form>
     <div class="table-wrap"><table><thead></thead><tbody></tbody></table></div>
   </main>
@@ -2389,8 +2390,8 @@ _SPRT_REPORT_HTML = r"""<!DOCTYPE html>
         engine:document.querySelector('#engine').value,
         reference_engine:document.querySelector('#reference-engine').value,
         tc:document.querySelector('#tc').value,
+        group_by:document.querySelector('#group').value,
         limit:'1000'});
-      if (keepView) p.set('group_by','net');
       if (document.querySelector('#show-runs').checked) p.set('verbose','1');
       return p;
     }
@@ -2437,7 +2438,7 @@ _SPRT_REPORT_HTML = r"""<!DOCTYPE html>
     }
     document.querySelector('#filters').onsubmit=event=>{event.preventDefault();load();};
     let typingTimer=null;
-    document.querySelectorAll('#filters input').forEach(input=>input.oninput=()=>{
+    document.querySelectorAll('#filters input, #filters select').forEach(input=>input.oninput=()=>{
       if (keepView) {
         keepView=null;
         document.querySelector('#tab-nets').classList.remove('active');
@@ -2462,14 +2463,14 @@ _SPRT_REPORT_HTML = r"""<!DOCTYPE html>
     // the same engine on both sides, each net's latest result. Editing a
     // filter leaves it.
     const NETS_VIEW={reference_net:'__FORGE_SPRT_DEFAULT_REFERENCE_NET__', candidate_net:'*', engine:'*',
-      reference_engine:'same', tc:'nodes=25000'};
+      reference_engine:'same', tc:'nodes=25000', group_by:'net'};
     const netsView=new URLSearchParams(location.search).get('view')==='nets';
     if (netsView) {
       document.querySelector('#tab-nets').classList.add('active');
       document.querySelector('#tab-scores').classList.remove('active');
     }
     const initial=netsView ? new URLSearchParams(NETS_VIEW) : new URLSearchParams(location.search || savedFilters());
-    for (const [key,id] of [['reference_net','reference'],['candidate_net','candidate'],['engine','engine'],['reference_engine','reference-engine'],['tc','tc']])
+    for (const [key,id] of [['reference_net','reference'],['candidate_net','candidate'],['engine','engine'],['reference_engine','reference-engine'],['tc','tc'],['group_by','group']])
       if(initial.has(key)) document.querySelector(`#${id}`).value=initial.get(key);
     document.querySelector('#show-runs').checked=initial.get('verbose')==='1';
     if (netsView) keepView='view=nets';
