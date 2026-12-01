@@ -204,7 +204,8 @@ def add_worker_set_options(parser: argparse.ArgumentParser) -> None:
             "Worker utilization: host:50%% uses half of the detected host, host:4 a "
             "four-thread budget, host:max the whole host, host:0 takes it out of Forge. "
             "Lowering it drains extra worker processes after their current task. "
-            "A comma-separated list (host1:0,host2:0) sets each host in turn."
+            "A comma-separated list (host1:0,host2:0) sets each host in turn. "
+            "self is the machine the command is typed on."
         ),
     )
     parser.add_argument(
@@ -217,6 +218,12 @@ def add_worker_set_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--reason", help="Without a run: why the host is limited (shown in forge status).")
     parser.add_argument("--for", dest="duration", help="Without a run: clear the limit automatically after this long (30m, 3h, 1d).")
+    parser.add_argument(
+        "--own",
+        action="store_true",
+        help="Without a run, with --reason: touch only a limit that is unset or has this reason, so "
+        "another reason's limit is neither replaced nor cleared.",
+    )
     # Host the command was typed on; forwarded to the coordinator so a host
     # limit records who set it (not the coordinator itself).
     parser.add_argument("--by", help=argparse.SUPPRESS)
@@ -1088,8 +1095,16 @@ def main() -> int:
         parser.error("a command is required")
     if getattr(args, "subcommand", None) == "run-task" and args.task is None and args.index is None:
         parser.error("run-task requires --task or --index")
+    argv = list(sys.argv[1:])
+    worker_value = getattr(args, "worker", None)
+    if getattr(args, "subcommand", None) == "worker" and isinstance(worker_value, str):
+        # Resolved here: on the coordinator "self" would name the coordinator.
+        resolved = resolve_self_worker_spec(worker_value)
+        if resolved != worker_value:
+            argv[argv.index(worker_value)] = resolved
+            args.worker = resolved
     try:
-        coordinator_result = dispatch_to_coordinator(args, list(sys.argv[1:]))
+        coordinator_result = dispatch_to_coordinator(args, argv)
         if coordinator_result is not None:
             return coordinator_result
         return int(args.func(args))

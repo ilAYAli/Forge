@@ -937,6 +937,54 @@ def current_host_names() -> set[str]:
         result.update(normalize_host_name(alias) for alias in aliases)
     return result
 
+def local_addresses() -> set[str]:
+    """IPv4 addresses of this machine's interfaces, loopback excluded."""
+    for command in (["ip", "-4", "-o", "addr", "show"], ["ifconfig"]):
+        try:
+            output = subprocess.run(command, text=True, capture_output=True, check=False, timeout=5).stdout
+        except (OSError, subprocess.SubprocessError):
+            continue
+        found = {address for address in re.findall(r"inet (?:addr:)?(\d+\.\d+\.\d+\.\d+)", output)
+                 if not address.startswith("127.")}
+        if found:
+            return found
+    return set()
+
+def self_worker_name(workers: list[dict[str, Any]] | None = None) -> str:
+    """The workers-file host that is this machine.
+
+    Matched by address too: a worker's name in the file need not be the
+    machine's hostname (pwa-hak is hsandsma-legion-pro).
+    """
+    if workers is None:
+        workers = load_workers(default_workers_path())
+    hosts = [host for host in (worker_host(worker) for worker in workers) if host]
+    names = current_host_names()
+    for host in hosts:
+        if normalize_host_name(host) in names:
+            return host
+    # Only then by address: every name resolves somewhere, so an address pass
+    # first could pick another worker before this one is reached by name.
+    addresses = local_addresses()
+    for host in hosts:
+        try:
+            if set(socket.gethostbyname_ex(host)[2]) & addresses:
+                return host
+        except OSError:
+            continue
+    raise SystemExit("self: this machine is not in the workers file")
+
+def resolve_self_worker_spec(value: str) -> str:
+    """Replaces ``self`` in ``host:N`` entries with this machine's worker name."""
+    entries = value.split(",")
+    if not any(entry.strip().partition(":")[0] == "self" for entry in entries):
+        return value
+    name = self_worker_name()
+    return ",".join(
+        name + entry.strip()[len("self"):] if entry.strip().partition(":")[0] == "self" else entry
+        for entry in entries
+    )
+
 def ssh_config_hostname(host: str) -> str | None:
     host = host.strip()
     if not host:
@@ -3366,6 +3414,8 @@ def worker_control_command_args(action: str, args: argparse.Namespace) -> list[s
             command.extend(["--reason", str(args.reason)])
         if action == "set" and getattr(args, "duration", None):
             command.extend(["--for", str(args.duration)])
+        if action == "set" and bool(getattr(args, "own", False)):
+            command.append("--own")
         if action == "set":
             command.extend(["--by", str(getattr(args, "by", None) or socket.gethostname())])
         if bool(getattr(args, "wait", False)):
@@ -3852,11 +3902,19 @@ def set_host_limit(args: argparse.Namespace) -> int:
 
     Stored as a hold on the coordinator; ``host:max`` (100%) clears it.
     """
-    from .holds import clear_hold, describe_hold, parse_duration, set_hold
+    from .holds import active_holds, clear_hold, describe_hold, parse_duration, set_hold
 
     host, _, utilization = parse_inline_worker_spec(str(args.worker))
     if utilization is None:
         raise SystemExit(f"{args.worker}: worker set requires a utilization (N%, a thread count, or max)")
+    if bool(getattr(args, "own", False)):
+        reason = getattr(args, "reason", None)
+        if not reason:
+            raise SystemExit("worker set --own needs --reason")
+        current = active_holds().get(host)
+        if current is not None and current.get("reason", "") != reason:
+            print(f"worker set: {host} is limited for '{current.get('reason', '')}'; left as it is", flush=True)
+            return 0
     if utilization == DEFAULT_UTILIZATION:
         cleared = clear_hold(host)
         print(f"worker set: {host} full capacity" + ("" if cleared else " (no limit was set)"), flush=True)
