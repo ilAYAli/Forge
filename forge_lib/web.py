@@ -1823,10 +1823,11 @@ _HTML = r"""<!DOCTYPE html>
     }
 
     function renderUnassignedWorkers(workers) {
-      return (workers || []).map(worker => {
-        const profile = worker.profile ? ` profile=${worker.profile}` : '';
-        return `<div class="group-row" onclick="selectElementText(this)">${esc(worker.host || '?')}${esc(profile)}</div>`;
-      }).join('');
+      const hosts = (workers || []).map(worker => {
+        const utilization = String(worker.utilization || '100%');
+        return esc(worker.host || '?') + (utilization === '100%' ? '' : ` (${esc(utilization)})`);
+      });
+      return hosts.length ? `<div class="group-row" onclick="selectElementText(this)">${hosts.join(', ')}</div>` : '';
     }
 
     function renderLimits(limits) {

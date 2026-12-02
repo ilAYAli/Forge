@@ -3165,6 +3165,10 @@ def unassigned_worker_rows(worker_processes: list[dict[str, Any]]) -> list[dict[
         for process in worker_processes
         if isinstance(process, dict) and str(process.get("worker") or "").strip()
     }
+    from .holds import active_holds
+
+    # A host held off (forge worker set host:0) is listed under host limits.
+    holds = active_holds()
     rows = []
     for worker in configured_workers:
         if not isinstance(worker, dict) or isinstance(worker.get("cloud"), dict):
@@ -3173,7 +3177,10 @@ def unassigned_worker_rows(worker_processes: list[dict[str, Any]]) -> list[dict[
         if not host or host in participating_hosts:
             continue
         utilization = str(worker.get("utilization") or "100%").strip()
-        if utilization in {"0", "0%"}:
+        hold_limit = str((holds.get(host) or {}).get("limit") or "").strip()
+        if hold_limit:
+            utilization = f"max {hold_limit}"
+        if utilization in {"0", "0%", "max 0", "max 0%"}:
             continue
         row = {"host": host, "slots": 1, "utilization": utilization}
         profile = str(worker.get("profile") or "").strip()
@@ -5538,13 +5545,12 @@ def print_status_details(
     if isinstance(unassigned_rows, list) and unassigned_rows:
         slots = sum(configured_worker_slots(worker) for worker in unassigned_rows)
         title = color_count_line("unassigned workers", slots, "cyan", color_enabled=color_enabled)
-        print(f"{indent}{title} hosts={len(unassigned_rows)}")
+        hosts = []
         for worker in unassigned_rows:
             host = str(worker.get("host") or "unknown")
             utilization = str(worker.get("utilization") or "100%")
-            profile = str(worker.get("profile") or "").strip()
-            profile_text = f" profile={profile}" if profile else ""
-            print(f"{indent}  {host} [utilization {utilization}]{profile_text}")
+            hosts.append(host if utilization == "100%" else f"{host} ({utilization})")
+        print(f"{indent}{title} {', '.join(hosts)}")
     print_pending_status(summary, color_enabled=color_enabled, show_empty=show_empty, indent=indent)
     print_status_group("fail", summary["groups"]["fail"], color_enabled=color_enabled, show_empty=show_empty, indent=indent)
     for item in summary.get("failure_reasons", []):

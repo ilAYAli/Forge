@@ -11542,7 +11542,8 @@ console.log(JSON.stringify(orderDashboardRuns([
                 {"worker": "worker-a", "worker_id": "worker-a#1"},
                 {"worker": "inline-only", "worker_id": "inline-only#1"},
             ]
-            with mock.patch("forge_lib.status.config_workers_path", return_value=configured):
+            with mock.patch("forge_lib.status.config_workers_path", return_value=configured), \
+                    mock.patch("forge_lib.holds.active_holds", return_value={}):
                 rows = forge.unassigned_worker_rows(processes)
 
         self.assertEqual([
@@ -11561,8 +11562,7 @@ console.log(JSON.stringify(orderDashboardRuns([
         stdout = io.StringIO()
         with contextlib.redirect_stdout(stdout):
             forge.print_status_details(summary)
-        self.assertIn("unassigned workers: 2 hosts=2", stdout.getvalue())
-        self.assertIn("worker-c [utilization 50%]", stdout.getvalue())
+        self.assertIn("unassigned workers: 2 worker-b, worker-c (50%)", stdout.getvalue())
 
     def test_stopping_run_state_takes_precedence_while_tasks_drain(self) -> None:
         summary = {

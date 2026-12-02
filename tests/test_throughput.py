@@ -95,5 +95,23 @@ class HostLimitTextTests(unittest.TestCase):
         self.assertEqual(len(describe_holds(holds, now=0.0)), 2)
 
 
+class UnassignedWorkerTests(unittest.TestCase):
+    def test_held_off_hosts_are_left_to_host_limits(self) -> None:
+        import json
+        from unittest import mock
+        from forge_lib import status
+
+        with tempfile.TemporaryDirectory() as tmp:
+            configured = Path(tmp) / "workers.json"
+            configured.write_text(json.dumps({"schema": "forge.workers.v1", "workers": [
+                {"host": "pwa-mbp"}, {"host": "pwa-wrk"}, {"host": "pwa-llm"}]}))
+            holds = {"pwa-wrk": {"limit": "0"}, "pwa-llm": {"limit": "50%"}}
+            with mock.patch.object(status, "config_workers_path", return_value=configured), \
+                    mock.patch("forge_lib.holds.active_holds", return_value=holds):
+                rows = status.unassigned_worker_rows([])
+        self.assertEqual([(row["host"], row["utilization"]) for row in rows],
+                         [("pwa-llm", "max 50%"), ("pwa-mbp", "100%")])
+
+
 if __name__ == "__main__":
     unittest.main()
