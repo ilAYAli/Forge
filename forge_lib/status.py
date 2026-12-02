@@ -2199,6 +2199,17 @@ def run_progress_fraction(summary: dict[str, Any]) -> float | None:
         done_weight += done
     return done_weight / total_weight if total_weight > 0 else None
 
+def sprt_decision_fields(summary: dict[str, Any]) -> list[str]:
+    """``H0 accepted`` / ``H1 accepted`` when an SPRT stopped at a bound."""
+    stop = summary.get("stop")
+    if not isinstance(stop, dict) or stop.get("reason") != "aggregate_sprt_decision":
+        return []
+    decision = stop.get("decision")
+    side = decision.get("side") if isinstance(decision, dict) else None
+    if side not in {"H0", "H1"}:
+        return []
+    return [f"sprt={side}_accepted"]
+
 def run_display_fields(summary: dict[str, Any]) -> list[str]:
     counts = summary["counts"]
     progress = run_progress_fields(summary)
@@ -2216,6 +2227,7 @@ def run_display_fields(summary: dict[str, Any]) -> list[str]:
     fields = [
         *run_state_fields(summary),
         *ordered,
+        *sprt_decision_fields(summary),
         *remaining,
         f"tasks={counts['done']}/{summary['tasks']}",
     ]
@@ -4950,6 +4962,8 @@ def status_summary(
     progress_unit_totals: dict[str, int] = {}
     failure_reasons: dict[str, dict[str, Any]] = {}
     completed_task_epochs: list[float] = []
+    # Done tasks that were cancelled unplayed (an SPRT stopped at a bound).
+    soft_cancelled_ids: set[str] = set()
     # (completed epoch, process, units) per finished task, for throughput.
     completion_events: dict[str, list[tuple[float, str, int]]] = {}
     now_epoch = epoch()
@@ -5016,6 +5030,8 @@ def status_summary(
             if fast_states.get(str(task["id"])) != "done":
                 continue
             payload = task_done_payload(manifest, task)
+            if isinstance(payload, dict) and (payload.get("soft_cancel") or payload.get("skipped")):
+                soft_cancelled_ids.add(str(task["id"]))
             elapsed = payload.get("elapsed_s") if isinstance(payload, dict) else None
             if not isinstance(elapsed, (int, float)) or elapsed <= 0:
                 continue
@@ -5136,6 +5152,11 @@ def status_summary(
                     completed = min(observed, task_total) if isinstance(observed, int) else 0
                 else:
                     completed = task_total
+            elif str(task["id"]) in soft_cancelled_ids:
+                # Cancelled unplayed (an SPRT stopped at a bound): count only
+                # what it played, not the games it was planned to play.
+                observed = progress_data.get("done") if isinstance(progress_data, dict) else None
+                completed = min(observed, task_total) if isinstance(observed, int) else 0
             else:
                 completed = task_total
             progress_done[unit] = progress_done.get(unit, 0) + completed
