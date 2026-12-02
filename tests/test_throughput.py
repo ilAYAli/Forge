@@ -71,5 +71,29 @@ class SprtFieldOrderTests(unittest.TestCase):
                                   "tasks=773/4832", "eta=23m03s"])
 
 
+class HostLimitTextTests(unittest.TestCase):
+    def test_hosts_with_the_same_limit_share_a_line(self) -> None:
+        from forge_lib.holds import describe_holds
+
+        hold = {"limit": "0", "reason": "time-odds match", "since_epoch": 0.0, "by": "pwa-llm"}
+        holds = {host: dict(hold) for host in ("pwa-wrk", "pwa-5090", "pwa-hak")}
+        holds["pwa-mbp"] = {"limit": "50%", "since_epoch": 0.0, "by": "pwa-mbp"}
+        lines = describe_holds(holds, now=0.0)
+        self.assertEqual(len(lines), 2)
+        off = next(line for line in lines if line.startswith("off"))
+        self.assertIn("pwa-5090, pwa-hak, pwa-wrk (time-odds match)", off)
+        self.assertEqual(off.count("by pwa-llm"), 1)
+        self.assertTrue(any(line.startswith("max 50% \u2014 pwa-mbp") for line in lines))
+
+    def test_different_reasons_stay_apart(self) -> None:
+        from forge_lib.holds import describe_holds
+
+        holds = {
+            "a": {"limit": "0", "reason": "lichess", "since_epoch": 0.0},
+            "b": {"limit": "0", "reason": "match", "since_epoch": 0.0},
+        }
+        self.assertEqual(len(describe_holds(holds, now=0.0)), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -129,3 +129,42 @@ def describe_hold(host: str, hold: dict[str, Any], now: float | None = None) -> 
         minutes = max(0, int((float(until) - now) // 60))
         text += f", ends in {minutes // 60}h{minutes % 60:02d}m"
     return text
+
+
+def _limit_text(limit: Any) -> str:
+    text = str(limit)
+    return "off" if text in {"0", "0%"} else f"max {text}"
+
+
+def describe_holds(holds: dict[str, dict[str, Any]], now: float | None = None) -> list[str]:
+    """One line per group of hosts with the same limit, reason, origin and end.
+
+    Several hosts are often limited together (``worker set a,b,c:0``); listing
+    each with its own copy of the reason and time is unreadable.
+    """
+    now = time.time() if now is None else now
+    groups: dict[tuple[Any, ...], list[str]] = {}
+    for host, hold in sorted(holds.items()):
+        since = hold.get("since_epoch")
+        until = hold.get("until_epoch")
+        key = (
+            str(hold.get("limit")),
+            str(hold.get("reason") or ""),
+            str(hold.get("by") or ""),
+            None if since is None else time.strftime("%H:%M", time.localtime(float(since))),
+            None if until is None else max(0, int((float(until) - now) // 60)),
+        )
+        groups.setdefault(key, []).append(host)
+    lines = []
+    for (limit, reason, by, since, minutes), hosts in groups.items():
+        text = f"{_limit_text(limit)} \u2014 {', '.join(hosts)}"
+        if reason:
+            text += f" ({reason})"
+        if since is not None:
+            text += f" since {since}"
+        if by:
+            text += f" by {by}"
+        if minutes is not None:
+            text += f", ends in {minutes // 60}h{minutes % 60:02d}m"
+        lines.append(text)
+    return lines

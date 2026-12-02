@@ -2207,7 +2207,7 @@ _HTML = r"""<!DOCTYPE html>
         : [];
       const hostLimits = Array.isArray(statusData.host_limits) ? statusData.host_limits.map(String) : [];
       if (hostLimits.length > 0) {
-        parts.unshift(`<div class="empty" style="color:var(--yel)">host limits: ${hostLimits.map(text => esc(text)).join(' · ')}</div>`);
+        parts.unshift(`<div class="empty" style="color:var(--yel)">${hostLimits.map(text => `host limit: ${esc(text)}`).join('<br>')}</div>`);
       }
       if (collapsedFailures.length > 0) {
         const n = collapsedFailures.length;

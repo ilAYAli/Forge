@@ -34,18 +34,18 @@ PROGRESS_GRAPH_SERIES_OPTION_KEYS = {
 
 
 def host_limit_texts() -> list[str]:
-    from .holds import active_holds, describe_hold
+    from .holds import active_holds, describe_holds
 
-    return [describe_hold(host, hold) for host, hold in sorted(active_holds().items())]
+    return describe_holds(active_holds())
 
 def print_holds() -> None:
-    from .holds import active_holds, describe_hold
+    from .holds import active_holds, describe_holds
 
     holds = active_holds()
     if holds:
-        print(f"host limits: {len(holds)}")
-        for host, hold in sorted(holds.items()):
-            print(f"  {describe_hold(host, hold)}")
+        print("host limits:")
+        for text in describe_holds(holds):
+            print(f"  {text}")
 
 def cmd_status(args: argparse.Namespace) -> int:
     color_enabled = status_color_enabled(args)
@@ -222,7 +222,7 @@ def run_status_on_coordinator(args: argparse.Namespace, coordinator_runs: str) -
     print(f"coordinator: {coordinator_runs}")
     host_limits = payload.get("host_limits") if isinstance(payload, dict) else None
     if isinstance(host_limits, list) and host_limits:
-        print(f"host limits: {len(host_limits)}")
+        print("host limits:")
         for text in host_limits:
             print(f"  {text}")
     rc = print_delegated_status_payload(args, payload, runs_label=coordinator_runs)
