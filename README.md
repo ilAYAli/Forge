@@ -173,7 +173,10 @@ its parameters, task command, inputs, outputs, and scheduling policy. On the
 orchestrator, user-specific defaults and policy overrides live in
 `~/.config/forge/templates/NAME.defaults.json`; they are not read from
 workers. For example, `sprt.defaults.json` can provide the default engines,
-network files, game count, and chunking policy for that machine.
+network files, game count, and chunking policy for that machine
+([`examples/sprt.defaults.json`](examples/sprt.defaults.json): both sides on
+`reference.nn`, so `forge sprt` without net flags compares two engines on the
+same net).
 
 `forge NAME ...` is shorthand for `forge run NAME ...` when `NAME` is an
 installed template. Command-line values override orchestrator-local defaults

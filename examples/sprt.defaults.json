@@ -1,0 +1,11 @@
+{
+  "schema": "forge.template-defaults.v1",
+  "parameters": {
+    "candidate": "~/assets/engines/candidate",
+    "reference": "~/assets/engines/reference",
+    "candidate-net": "~/assets/nets/reference.nn",
+    "reference-net": "~/assets/nets/reference.nn",
+    "book": "~/assets/books/UHO_XXL_2022_+120_+149.epd",
+    "games": 1500
+  }
+}
