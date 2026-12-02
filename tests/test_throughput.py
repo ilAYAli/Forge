@@ -80,10 +80,16 @@ class HostLimitTextTests(unittest.TestCase):
         holds["pwa-mbp"] = {"limit": "50%", "since_epoch": 0.0, "by": "pwa-mbp"}
         lines = describe_holds(holds, now=0.0)
         self.assertEqual(len(lines), 2)
-        off = next(line for line in lines if line.startswith("off"))
-        self.assertIn("pwa-5090, pwa-hak, pwa-wrk (time-odds match)", off)
-        self.assertEqual(off.count("by pwa-llm"), 1)
-        self.assertTrue(any(line.startswith("max 50% \u2014 pwa-mbp") for line in lines))
+        self.assertIn("paused: pwa-5090, pwa-hak, pwa-wrk \u2014 time-odds match, since ", lines[0] + lines[1])
+        paused = next(line for line in lines if line.startswith("paused"))
+        self.assertEqual(paused.count("by pwa-llm"), 1)
+        self.assertTrue(any(line.startswith("limited to 50%: pwa-mbp \u2014 since ") for line in lines))
+
+    def test_thread_budgets_say_threads(self) -> None:
+        from forge_lib.holds import describe_holds
+
+        lines = describe_holds({"pwa-wrk": {"limit": "4", "since_epoch": 0.0}}, now=0.0)
+        self.assertTrue(lines[0].startswith("limited to 4 threads: pwa-wrk"))
 
     def test_different_reasons_stay_apart(self) -> None:
         from forge_lib.holds import describe_holds

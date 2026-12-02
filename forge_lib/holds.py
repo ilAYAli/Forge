@@ -132,8 +132,13 @@ def describe_hold(host: str, hold: dict[str, Any], now: float | None = None) -> 
 
 
 def _limit_text(limit: Any) -> str:
+    # "off" read as "no limit"; say what the hosts actually do.
     text = str(limit)
-    return "off" if text in {"0", "0%"} else f"max {text}"
+    if text in {"0", "0%"}:
+        return "paused"
+    if text.isdigit():
+        return f"limited to {text} thread{'s' if text != '1' else ''}"
+    return f"limited to {text}"
 
 
 def describe_holds(holds: dict[str, dict[str, Any]], now: float | None = None) -> list[str]:
@@ -157,14 +162,17 @@ def describe_holds(holds: dict[str, dict[str, Any]], now: float | None = None) -
         groups.setdefault(key, []).append(host)
     lines = []
     for (limit, reason, by, since, minutes), hosts in groups.items():
-        text = f"{_limit_text(limit)} \u2014 {', '.join(hosts)}"
-        if reason:
-            text += f" ({reason})"
-        if since is not None:
-            text += f" since {since}"
-        if by:
-            text += f" by {by}"
+        details = [reason] if reason else []
+        origin = " ".join(part for part in (
+            f"since {since}" if since is not None else "",
+            f"by {by}" if by else "",
+        ) if part)
+        if origin:
+            details.append(origin)
         if minutes is not None:
-            text += f", ends in {minutes // 60}h{minutes % 60:02d}m"
+            details.append(f"ends in {minutes // 60}h{minutes % 60:02d}m")
+        text = f"{_limit_text(limit)}: {', '.join(hosts)}"
+        if details:
+            text += f" \u2014 {', '.join(details)}"
         lines.append(text)
     return lines
