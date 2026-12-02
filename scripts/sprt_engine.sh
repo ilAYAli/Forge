@@ -1,0 +1,214 @@
+#! /bin/bash
+set -euo pipefail
+
+resolve_path() {
+    local directory="$1"
+    local path="$2"
+    if [[ "$path" =~ ^(/|\./|\.\./) ]]; then
+        echo "$path"
+    else
+        echo "$HOME/assets/$directory/$path"
+    fi
+}
+
+# The branch an engine was built from, so the run's comment says what is
+# tested; a hash on main that no branch points at is "main".
+describe_engine() {
+    local engine="$1" name hash repo labels=()
+    name=$(basename "$engine")
+    if [[ -L "$engine" ]]; then
+        name=$(basename "$(readlink -f "$engine")")
+    fi
+    if [[ "$name" == stockfish* ]]; then
+        echo "$name"
+        return
+    fi
+    hash=${name#enyo_}
+    repo=$(git -C "$ENYO" rev-parse --show-toplevel 2>/dev/null) || { echo "$name"; return; }
+    if git -C "$repo" rev-parse -q --verify "$hash^{commit}" >/dev/null; then
+        mapfile -t labels < <(git -C "$repo" for-each-ref --points-at "$hash" \
+            --format='%(refname:lstrip=3)' refs/remotes/origin | grep -vx HEAD)
+        if [[ ${#labels[@]} -eq 0 ]] && git -C "$repo" merge-base --is-ancestor "$hash" origin/main 2>/dev/null; then
+            labels=(main)
+        fi
+    fi
+    if [[ "$(basename "$(readlink -f "$HOME/assets/engines/reference")")" == "$name" ]]; then
+        labels+=(reference)
+    fi
+    if [[ ${#labels[@]} -gt 0 ]]; then
+        local IFS=,
+        echo "$name (${labels[*]// /})"
+    else
+        echo "$name"
+    fi
+}
+
+CANDIDATE=reference
+CANDIDATE_NET=reference.nn
+REFERENCE=stockfish
+REFERENCE_NET=nn-1a298aa575a0.nnue
+GAMES=${GAMES:-4000}
+ALPHA=1e-300
+BETA=1e-300
+KEEP_LOS=95
+TC=10+0.1
+CANDIDATE_TC=
+REFERENCE_TC=
+NODES=
+ENYO=${ENYO:-$HOME/code/chess/enyo}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --reference)
+            REFERENCE="$2"
+            shift 2
+            ;;
+        --candidate)
+            CANDIDATE="$2"
+            shift 2
+            ;;
+        --candidate-net)
+            CANDIDATE_NET="$2"
+            shift 2
+            ;;
+        --reference-net)
+            [[ $# -ge 2 ]] || { echo "Error: --reference-net requires a net." >&2; exit 2; }
+            REFERENCE_NET="$2"
+            shift 2
+            ;;
+        --games)
+            [[ $# -ge 2 ]] || { echo "Error: --games requires a count." >&2; exit 2; }
+            GAMES="$2"
+            shift 2
+            ;;
+        --alpha)
+            [[ $# -ge 2 ]] || { echo "Error: --alpha requires a value." >&2; exit 2; }
+            ALPHA="$2"
+            shift 2
+            ;;
+        --beta)
+            [[ $# -ge 2 ]] || { echo "Error: --beta requires a value." >&2; exit 2; }
+            BETA="$2"
+            shift 2
+            ;;
+        --candidate-tc)
+            [[ $# -ge 2 ]] || { echo "Error: --candidate-tc requires a time control." >&2; exit 2; }
+            CANDIDATE_TC="$2"
+            shift 2
+            ;;
+        --reference-tc)
+            [[ $# -ge 2 ]] || { echo "Error: --reference-tc requires a time control." >&2; exit 2; }
+            REFERENCE_TC="$2"
+            shift 2
+            ;;
+        --nodes)
+            [[ $# -ge 2 ]] || { echo "Error: --nodes requires a count." >&2; exit 2; }
+            NODES="$2"
+            shift 2
+            ;;
+        *)
+            echo "Error: Invalid argument '$1'. Only --candidate, --reference, --candidate-net, --reference-net, --games, --alpha, --beta, --candidate-tc, --reference-tc and --nodes flags are allowed." >&2
+            exit 2
+            ;;
+    esac
+done
+
+if [[ -z "$CANDIDATE" ]]; then
+    echo "usage: $0 [--candidate ENGINE (default reference)] [--reference ENGINE (default stockfish)] [--candidate-net NET (default reference.nn)] [--reference-net NET (default nn-1a298aa575a0.nnue)] [--games COUNT (default 4000)] [--alpha VALUE (default 1e-300)] [--beta VALUE (default 1e-300)] [--candidate-tc TC] [--reference-tc TC (default 10+0.1 for both)] [--nodes N (fixed nodes per move, no clock)]" >&2
+    exit 2
+fi
+if [[ -n "$NODES" && ( -n "$CANDIDATE_TC" || -n "$REFERENCE_TC" ) ]]; then
+    echo "Error: --nodes plays without a clock; it does not combine with --candidate-tc or --reference-tc." >&2
+    exit 2
+fi
+
+REFERENCE=$(resolve_path engines "$REFERENCE")
+CANDIDATE=$(resolve_path engines "$CANDIDATE")
+CANDIDATE_NET=$(resolve_path nets "$CANDIDATE_NET")
+if [[ "$REFERENCE_NET" != *.nn && "$REFERENCE_NET" != *.nnue ]]; then
+    REFERENCE_NET+=".nn"
+fi
+REFERENCE_NET=$(resolve_path nets "$REFERENCE_NET")
+RUN="sprt-$(basename "$CANDIDATE")-vs-$(basename "$REFERENCE")-$(date +%Y%m%d-%H%M%S)"
+timeout 30 git -C "$ENYO" fetch -q origin 2>/dev/null || true
+CANDIDATE_NAME=$(basename "$(readlink -f "$CANDIDATE")")
+REFERENCE_NAME=$(basename "$(readlink -f "$REFERENCE")")
+CANDIDATE_NET_NAME=$(basename "$(readlink -f "$CANDIDATE_NET")")
+REFERENCE_NET_NAME=$(basename "$(readlink -f "$REFERENCE_NET")")
+if [[ "$CANDIDATE_NAME" == stockfish* ]]; then
+    CANDIDATE_NET_NAME="built-in"
+fi
+if [[ "$REFERENCE_NAME" == stockfish* ]]; then
+    REFERENCE_NET_NAME="built-in"
+fi
+FORGE_LIMITS=()
+CANDIDATE_LIMIT=
+REFERENCE_LIMIT=
+if [[ -n "$NODES" ]]; then
+    FORGE_LIMITS=(--nodes "$NODES")
+    CANDIDATE_LIMIT=", $NODES nodes"
+    REFERENCE_LIMIT=", $NODES nodes"
+else
+    FORGE_LIMITS=(--tc "$TC")
+    [[ -n "$CANDIDATE_TC" ]] && FORGE_LIMITS+=(--candidate-tc "$CANDIDATE_TC")
+    [[ -n "$REFERENCE_TC" ]] && FORGE_LIMITS+=(--reference-tc "$REFERENCE_TC")
+    if [[ -n "$CANDIDATE_TC$REFERENCE_TC" ]]; then
+        CANDIDATE_LIMIT=", ${CANDIDATE_TC:-$TC}"
+        REFERENCE_LIMIT=", ${REFERENCE_TC:-$TC}"
+    fi
+fi
+COMMENT="sprt: [$CANDIDATE_NAME, $CANDIDATE_NET_NAME$CANDIDATE_LIMIT] vs [$REFERENCE_NAME, $REFERENCE_NET_NAME$REFERENCE_LIMIT]"
+printf '%s\n' \
+    "--candidate $CANDIDATE" \
+    "--candidate-net $CANDIDATE_NET" \
+    "--reference $REFERENCE" \
+    "--reference-net $REFERENCE_NET" \
+    "--games $GAMES" \
+    "--alpha $ALPHA" \
+    "--beta $BETA" \
+    "${FORGE_LIMITS[*]}"
+echo "$COMMENT"
+
+set +x
+forge sprt \
+    --run "$RUN" \
+    --wait \
+    --alpha "$ALPHA" \
+    --beta "$BETA" \
+    --comment "$COMMENT" \
+    --book ~/assets/books/AntiDraw_V2.1/WOMP_Openings_V1/WOMP_V1_+150_+159/WOMP_V1_6mvs_big_+140_+169.epd \
+    --candidate "$CANDIDATE" \
+    --candidate-net "$CANDIDATE_NET" \
+    --concurrency 1 \
+    --games "$GAMES" \
+    --reference "$REFERENCE" \
+    --reference-net "$REFERENCE_NET" \
+    --restart on \
+    "${FORGE_LIMITS[@]}" \
+    --threads 1
+
+result=$(forge status "$RUN" --json)
+
+elo=$(jq -r '.display.fields[] | select(startswith("elo=")) | split("=")[1]' <<< "$result")
+
+llr=$(jq -r '.display.fields[] | select(startswith("llr=")) | split("=")[1] | split("/")[0]' <<< "$result")
+
+llr_bound=$(jq -r '.display.fields[] | select(startswith("llr=")) | split("=")[1] | split("/")[1] | split(" ")[0]' <<< "$result")
+games=$(jq -r '.display.fields[] | select(startswith("games=")) | split("=")[1]' <<< "$result")
+ci=$(jq -r '.display.fields[] | select(startswith("ci=")) | split("=")[1]' <<< "$result")
+los=$(jq -r '.display.fields[] | select(startswith("los=")) | split("=")[1]' <<< "$result")
+
+if [[ -z "$elo" || -z "$ci" || -z "$llr" || -z "$llr_bound" || -z "$los" || -z "$games" ]]; then
+    echo "Error: Forge returned incomplete SPRT results for '$RUN'." >&2
+    exit 1
+fi
+
+verdict=$(awk -v llr="$llr" -v bound="$llr_bound" -v los="${los%\%}" -v keep="$KEEP_LOS" 'BEGIN {
+    if (llr + 0 >= bound + 0)       print "H1 accepted"
+    else if (llr + 0 <= -(bound + 0)) print "H0 accepted"
+    else if (los + 0 >= keep + 0)     print "inconclusive at the cap: kept (LOS >= " keep "%)"
+    else                              print "inconclusive at the cap: not kept (LOS < " keep "%)"
+}')
+
+printf 'elo=%s ci=%s llr=%s/%s los=%s games=%s: %s\n' \
+    "$elo" "$ci" "$llr" "$llr_bound" "$los" "$games" "$verdict"
