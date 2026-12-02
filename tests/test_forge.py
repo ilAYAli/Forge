@@ -441,6 +441,10 @@ class ForgeTests(unittest.TestCase):
                 "INSERT INTO sprt VALUES (5, '2026-08-20', 'enyo-d.nn', 'ref.nn', 99.0, 1.0, 3.0, "
                 "'engine-a', 4000, 'run-d-nodes', 'stockfish', 'nodes=25000')"
             )
+            connection.execute(
+                "INSERT INTO sprt VALUES (6, '2026-08-21', 'enyo-e.nn', 'ref.nn', 150.0, 1.0, 3.0, "
+                "'engine-a', 4000, 'run-e-odds', 'stockfish', '60+0.6 vs 10+0.1')"
+            )
             connection.commit()
             connection.close()
 
@@ -453,7 +457,9 @@ class ForgeTests(unittest.TestCase):
             self.assertEqual(["enyo-b.nn"], [row["candidate_net"] for row in report(tc="60+*")["rows"]])
             self.assertEqual(["enyo-d.nn"], [row["candidate_net"] for row in report(tc="nodes=25000")["rows"]])
             self.assertEqual(["enyo-d.nn"], [row["candidate_net"] for row in report(tc="nodes=*")["rows"]])
-            self.assertEqual(["enyo-d.nn", "enyo-c.nn", "enyo-a.nn", "enyo-b.nn"],
+            # Time odds are kept out of the default ranking, like fixed limits.
+            self.assertEqual(["enyo-e.nn"], [row["candidate_net"] for row in report(tc="* vs *")["rows"]])
+            self.assertEqual(["enyo-e.nn", "enyo-d.nn", "enyo-c.nn", "enyo-a.nn", "enyo-b.nn"],
                              [row["candidate_net"] for row in report(tc="*")["rows"]])
             # The same candidate at two time controls is ranked once per tc.
             connection = sqlite3.connect(database)
@@ -5177,6 +5183,23 @@ console.log(JSON.stringify(orderDashboardRuns([
             "depth=8 nodes=900",
             forge.sprt_limit_text(flags({"--depth": "8", "--nodes": "900"})),
         )
+
+    def test_sprt_limit_text_records_time_odds(self) -> None:
+        def flags(values: dict[str, str]):
+            return values.get
+
+        self.assertEqual("60+0.6 vs 10+0.1",
+                         forge.sprt_limit_text(flags({"--tc": "10+0.1", "--candidate-tc": "60+0.6"})))
+        self.assertEqual("10+0.1 vs 2+0.02",
+                         forge.sprt_limit_text(flags({"--tc": "10+0.1", "--reference-tc": "2+0.02"})))
+
+    def test_sprt_template_passes_per_engine_time_controls(self) -> None:
+        template = forge.load_template(ROOT / "templates" / "sprt.template.json")
+        self.assertIn("candidate_tc", template["chunking"]["signature_parameters"])
+        args = forge.sprt_shell_args(template, {"tc": "10+0.1", "candidate_tc": "60+0.6"})
+        self.assertIn("--tc 10+0.1", args)
+        self.assertIn("--candidate-tc 60+0.6", args)
+        self.assertNotIn("--reference-tc", args)
 
     def test_sprt_template_generates_comment_from_net_basenames(self) -> None:
         template_path = ROOT / "templates" / "sprt.template.json"

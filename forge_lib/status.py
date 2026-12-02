@@ -6111,7 +6111,15 @@ def sprt_limit_text(extract_flag: Any) -> str | None:
         for name in ("depth", "nodes")
         if (value := extract_flag(f"--{name}")) not in (None, "", "0")
     ]
-    return " ".join(limits) or extract_flag("--tc")
+    if limits:
+        return " ".join(limits)
+    clock = extract_flag("--tc")
+    candidate = extract_flag("--candidate-tc")
+    reference = extract_flag("--reference-tc")
+    if candidate or reference:
+        # A time-odds match: candidate clock first, as in "60+0.6 vs 10+0.1".
+        return f"{candidate or clock} vs {reference or clock}"
+    return clock
 
 
 def sprt_planned_link_names(payload: dict[str, Any]) -> dict[str, str]:

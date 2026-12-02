@@ -59,9 +59,10 @@ def engine_filter(value: str) -> tuple[str, str]:
 def tc_filter(value: str) -> tuple[str, str]:
     """Return the displayed time-control filter and its SQL LIKE pattern.
 
-    ``timed`` (the default) selects clock games only; any other value is a
-    shell wildcard over the stored tc, so ``nodes=25000`` or ``nodes=*``
-    selects fixed-node games and ``*`` selects everything.
+    ``timed`` (the default) selects equal-clock games only; any other value
+    is a shell wildcard over the stored tc, so ``nodes=25000`` or ``nodes=*``
+    selects fixed-node games, ``* vs *`` time-odds matches and ``*``
+    everything.
     """
     displayed = value.strip() or SPRT_DEFAULT_TC_FILTER
     return displayed, displayed.replace("*", "%").replace("?", "_")
@@ -134,11 +135,17 @@ def sprt_score_report(
     if has_tc:
         if tc_value == SPRT_DEFAULT_TC_FILTER:
             # Fixed-depth/node matches measure move quality, not playing
-            # strength at a clock; they are ranked only when asked for.
-            where.append("(tc IS NULL OR (tc NOT LIKE 'depth=%' AND tc NOT LIKE 'nodes=%'))")
+            # strength at a clock, and time-odds matches ("60+0.6 vs 10+0.1")
+            # give one side extra time; they are ranked only when asked for.
+            where.append(
+                "(tc IS NULL OR (tc NOT LIKE 'depth=%' AND tc NOT LIKE 'nodes=%' AND tc NOT LIKE '% vs %'))"
+            )
         elif tc_value != "*":
             where.append("tc LIKE ?")
             params.append(tc_like)
+            if " vs " not in tc_value:
+                # "60+*" means games at 60+, not a time-odds match with one side at 60+.
+                where.append("tc NOT LIKE '% vs %'")
     elif tc_value not in (SPRT_DEFAULT_TC_FILTER, "*"):
         where.append("0")
     # A configured candidate or an untrustworthy result says nothing about the

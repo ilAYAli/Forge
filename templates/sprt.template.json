@@ -27,6 +27,8 @@
     "min_chunks_per_slot": 2,
     "signature_parameters": [
       "tc",
+      "candidate_tc",
+      "reference_tc",
       "depth",
       "nodes",
       "threads",
@@ -139,6 +141,12 @@
       "default": "10+0.1",
       "help": "SPRT time control; ignored with --depth or --nodes"
     },
+    "candidate_tc": {
+      "help": "Candidate time control for a time-odds match (for example 60+0.6); omitted uses --tc"
+    },
+    "reference_tc": {
+      "help": "Reference time control for a time-odds match; omitted uses --tc"
+    },
     "depth": {
       "type": "int",
       "help": "Fixed search depth per move with no clock, so games measure move quality without speed"
@@ -179,9 +187,9 @@
       {
         "name": "sprt",
         "url": "git@github.com:ilAYAli/sprt.git",
-        "path": "~/.cache/forge/tools/sprt/2c2334a00d1ceacbf7d452086407f931d7c25fe0",
+        "path": "~/.cache/forge/tools/sprt/6a9bd60694d25170814059dcc8a4d12dbdbba0db",
         "remote": "origin",
-        "commit": "2c2334a00d1ceacbf7d452086407f931d7c25fe0",
+        "commit": "6a9bd60694d25170814059dcc8a4d12dbdbba0db",
         "allow_untracked": true,
         "probe": [
           "./sprt --help | grep -- '--nodes'"
@@ -208,8 +216,8 @@
     "commands": [
       {
         "name": "sprt",
-        "path": "~/.cache/forge/tools/sprt/2c2334a00d1ceacbf7d452086407f931d7c25fe0/sprt",
-        "command": "~/.cache/forge/tools/sprt/2c2334a00d1ceacbf7d452086407f931d7c25fe0/sprt --help",
+        "path": "~/.cache/forge/tools/sprt/6a9bd60694d25170814059dcc8a4d12dbdbba0db/sprt",
+        "command": "~/.cache/forge/tools/sprt/6a9bd60694d25170814059dcc8a4d12dbdbba0db/sprt --help",
         "contains": "--nodes",
         "timeout_s": 20
       },
@@ -262,7 +270,7 @@
     },
     "label": "sprt:{shard}",
     "output": "{output_dir}/{task_name}/logs/{task_name}.log",
-    "command": "~/.cache/forge/tools/sprt/2c2334a00d1ceacbf7d452086407f931d7c25fe0/sprt --candidate-uci Hash={hash} --candidate-uci nnue_file={candidate_net_shell} --reference-uci Hash={hash} --reference-uci nnue_file={reference_net_shell} {sprt_args} --games {shard} --srand {seed} --book-offset {book_offset} --fastchess ~/.cache/forge/tools/fastchess/3de44228aec904e688a4ad71c554eb9d461a5a2a/fastchess --log-dir {output_dir}/{task_name}/logs --name {task_name} --no-ntfy --no-eta",
+    "command": "~/.cache/forge/tools/sprt/6a9bd60694d25170814059dcc8a4d12dbdbba0db/sprt --candidate-uci Hash={hash} --candidate-uci nnue_file={candidate_net_shell} --reference-uci Hash={hash} --reference-uci nnue_file={reference_net_shell} {sprt_args} --games {shard} --srand {seed} --book-offset {book_offset} --fastchess ~/.cache/forge/tools/fastchess/3de44228aec904e688a4ad71c554eb9d461a5a2a/fastchess --log-dir {output_dir}/{task_name}/logs --name {task_name} --no-ntfy --no-eta",
     "progress": {
       "unit": "games",
       "log_regex": "\\[\\s*(?P<done>\\d+)\\/(?P<total>\\d+)\\].*?Elo\\s+(?P<elo>[-+]?(?:\\d+(?:\\.\\d+)?|inf|nan))\\s+\\+/-\\s+(?P<ci>[-+]?(?:\\d+(?:\\.\\d+)?|inf|nan))\\s+\\|\\s+LLR\\s+(?P<llr>[+-]?\\d+(?:\\.\\d+)?/[+-]?(?:\\d+(?:\\.\\d+)?|inf|nan)\\s+\\(\\s*[+-]?\\d+(?:\\.\\d+)?%\\))\\s+\\|\\s+LOS\\s+(?P<los>[-+]?(?:\\d+(?:\\.\\d+)?|inf|nan))%(?:\\s+\\|\\s+WDL\\s+(?P<wdl>\\d+/\\d+/\\d+)\\s+\\|\\s+Ptnml\\s+(?P<pentanomial>\\d+-\\d+-\\d+-\\d+-\\d+))?\\s+\\|\\s+draw\\s+(?P<draw>[-+]?(?:\\d+(?:\\.\\d+)?|inf|nan))%(?:.*?ETA\\s+(?P<eta>\\S+))?",

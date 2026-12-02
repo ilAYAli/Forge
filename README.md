@@ -194,6 +194,16 @@ forge sprt --candidate ... --games 2000 --depth 8
 forge sprt --candidate ... --games 2000 --nodes 20000
 ```
 
+`--candidate-tc` and `--reference-tc` give one side its own clock for a
+time-odds match; the other side keeps `--tc`:
+
+```sh
+forge sprt --candidate ... --reference stockfish --tc 10+0.1 --candidate-tc 60+0.6
+```
+
+Such results are recorded with both clocks (`60+0.6 vs 10+0.1`, candidate
+first).
+
 ## Status
 
 ```sh
@@ -227,8 +237,9 @@ overrides `runs/coordinator`.
 Templates may declare reports alongside their run configuration. The SPRT
 template provides a ranking backed by `logs/sprt.db`: the latest result per
 candidate (engine and net) and reference engine, by default against
-`stockfish` with reference net `nn-1a298aa575a0.nnue`. Fixed-depth and
-fixed-node results are recorded but left out of the ranking:
+`stockfish` with reference net `nn-1a298aa575a0.nnue`. Fixed-depth,
+fixed-node and time-odds results are recorded but left out of the ranking
+(`--tc 'nodes=*'` or `--tc '* vs *'` shows them):
 
 ```sh
 forge report sprt score
