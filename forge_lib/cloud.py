@@ -43,7 +43,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .config import cache_dir, config_workers_path
-from .core import expand_path, read_json, run_dir_for_name, script_path, write_json
+from .core import expand_path, outliving_command, read_json, run_dir_for_name, script_path, write_json
 
 CLOUD_TAG = "forge-cloud"
 RUN_TAG = "forge-run"
@@ -1047,8 +1047,8 @@ def spawn_scale(pool_name: str, cores: int | None, run: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as handle:
         subprocess.Popen(
-            [sys.executable, str(script_path()), "cloud", "scale",
-             f"{pool_name}:{'max' if cores is None else cores}", run],
+            outliving_command([sys.executable, str(script_path()), "cloud", "scale",
+                               f"{pool_name}:{'max' if cores is None else cores}", run]),
             stdin=subprocess.DEVNULL, stdout=handle, stderr=subprocess.STDOUT, start_new_session=True,
         )
 

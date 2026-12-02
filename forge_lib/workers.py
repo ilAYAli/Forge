@@ -1730,7 +1730,7 @@ def start_wait_monitor(
         command.append("--no-fail-on-fail")
     log = (run_dir / "wait.log").open("ab", buffering=0)
     process = subprocess.Popen(
-        command,
+        outliving_command(command),
         stdin=subprocess.DEVNULL,
         stdout=log,
         stderr=subprocess.STDOUT,
@@ -2052,7 +2052,7 @@ def start_queue_monitor(
         env[RUNS_DIR_ENV] = str(runs_dir())
         env[COORDINATOR_RUNS_ENV] = ""
         process = subprocess.Popen(
-            [sys.executable, "-c", _QUEUE_LAUNCHER_CODE, json.dumps(payload)],
+            outliving_command([sys.executable, "-c", _QUEUE_LAUNCHER_CODE, json.dumps(payload)]),
             cwd=script_repo(),
             stdin=subprocess.DEVNULL,
             stdout=log,

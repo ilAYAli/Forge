@@ -564,6 +564,43 @@ def bounded_timeout(value: Any, default: float | None = None) -> float | None:
     timeout = max(0.0, float(value))
     return timeout if timeout > 0 else None
 
+OWN_SCOPE_ENV = "FORGE_OWN_SCOPE"
+_own_scope_prefix: list[str] | None = None
+
+
+def own_scope_prefix() -> list[str]:
+    """Command prefix that gives a long-lived process its own systemd scope.
+
+    Inside a systemd unit (INVOCATION_ID is set), every child is in the
+    unit's control group, and stopping or restarting the unit kills them all:
+    restarting forge-web.service killed the wait monitor of a run started from
+    the web UI, so the run finished without being recorded. A transient scope
+    of its own keeps such a process alive. Outside systemd, or where a user
+    scope cannot be created, the prefix is empty and nothing changes.
+    """
+    global _own_scope_prefix
+    if _own_scope_prefix is not None:
+        return _own_scope_prefix
+    prefix: list[str] = []
+    systemd_run = shutil.which("systemd-run")
+    if os.environ.get("INVOCATION_ID") and os.environ.get(OWN_SCOPE_ENV) != "0" and systemd_run:
+        candidate = [systemd_run, "--user", "--scope", "--quiet", "--collect", "--"]
+        try:
+            probe = subprocess.run([*candidate, "true"], stdin=subprocess.DEVNULL,
+                                   capture_output=True, timeout=10)
+            if probe.returncode == 0:
+                prefix = candidate
+        except (OSError, subprocess.SubprocessError):
+            pass
+    _own_scope_prefix = prefix
+    return prefix
+
+
+def outliving_command(command: list[str]) -> list[str]:
+    """A detached command that must outlive the service that starts it."""
+    return [*own_scope_prefix(), *command]
+
+
 class ProcessTracker:
     def __init__(self) -> None:
         self._lock = threading.Lock()
