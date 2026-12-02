@@ -370,6 +370,9 @@ class ScaleTests(unittest.TestCase):
             (root / "sf.nnue").write_bytes(b"\x00" * 32)
             self.assertIsNone(cloud.enyo_net_arch(root / "sf.nnue"))
             self.assertIsNone(cloud.enyo_net_arch(root / "missing.nn"))
+            # Format 3 (enyo-29): the architecture is read whatever the format.
+            (root / "f3.nn").write_bytes(b"ENYONNUE" + (3).to_bytes(4, "little") + (29).to_bytes(4, "little"))
+            self.assertEqual(cloud.enyo_net_arch(root / "f3.nn"), 29)
 
     def test_build_falls_back_to_a_net_the_commit_accepts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

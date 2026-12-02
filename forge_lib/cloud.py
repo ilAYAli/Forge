@@ -597,13 +597,17 @@ NET_ARCH_ERROR = re.compile(r"is not\s+format 1 / architecture (\d+)(?:-(\d+))?"
 
 
 def enyo_net_arch(path: Path) -> int | None:
-    """Architecture of a format-1 Enyo net (u32 LE at offset 12), else None."""
+    """Architecture of an Enyo net (u32 LE at offset 12), else None.
+
+    Any format: enyo-29 nets are format 3 (version bytes 03000000), and a
+    build's CMake decides which formats and architectures it accepts.
+    """
     try:
         with path.open("rb") as handle:
             header = handle.read(16)
     except OSError:
         return None
-    if len(header) < 16 or header[:8] != ENYO_NET_MAGIC or int.from_bytes(header[8:12], "little") != 1:
+    if len(header) < 16 or header[:8] != ENYO_NET_MAGIC:
         return None
     return int.from_bytes(header[12:16], "little")
 
@@ -632,7 +636,8 @@ def build_engine(pool: Pool, name: str, family: str, base: str, cached: Path, *,
     commit's CMake accepts.
     """
     tried: set[Path] = set()
-    queue = [path.resolve() for path in [*(nets or []), expand_path(pool.engine_net)] if enyo_net_arch(path.resolve())]
+    queue = [path.resolve() for path in [*(nets or []), expand_path(pool.engine_net)]
+             if enyo_net_arch(path.resolve()) is not None]
     error: CloudError | None = None
     while queue:
         net = queue.pop(0)
@@ -676,6 +681,8 @@ def _build_engine(pool: Pool, name: str, family: str, base: str, cached: Path, n
     src, home = f"build/{base}", f"build/home-{base}"
     ssh(name, f"rm -rf ~/{src} ~/{home} && mkdir -p ~/{src} ~/{home}/assets/nets")
     rsync([str(net)], f"{name}:{home}/assets/nets/reference.nn", "-L")
+    # Older commits embed ~/assets/nets/reference.net instead.
+    ssh(name, f"ln -sfn reference.nn ~/{home}/assets/nets/reference.net")
     archive = subprocess.Popen(["git", "-C", str(repo), "archive", "--format=tar", commit], stdout=subprocess.PIPE)
     untar = subprocess.run(["ssh", *SSH_OPTS, name, f"tar -x -C ~/{src}"], stdin=archive.stdout,
                            capture_output=True, text=True)
