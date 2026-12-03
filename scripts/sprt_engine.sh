@@ -11,6 +11,16 @@ resolve_path() {
     fi
 }
 
+# A path as the user writes it: under $HOME it starts with ~.
+tilde() {
+    local path="$1"
+    if [[ "$path" == "$HOME" || "$path" == "$HOME"/* ]]; then
+        printf '%s\n' "~${path#"$HOME"}"
+    else
+        printf '%s\n' "$path"
+    fi
+}
+
 # The branch an engine was built from, so the run's comment says what is
 # tested; a hash on main that no branch points at is "main".
 describe_engine() {
@@ -129,12 +139,20 @@ if [[ "$REFERENCE_NET" != *.nn && "$REFERENCE_NET" != *.nnue ]]; then
     REFERENCE_NET+=".nn"
 fi
 REFERENCE_NET=$(resolve_path nets "$REFERENCE_NET")
+BOOK=$HOME/assets/books/AntiDraw_V2.1/WOMP_Openings_V1/WOMP_V1_+150_+159/WOMP_V1_6mvs_big_+140_+169.epd
+# Symbolic links are resolved once here, so a queued run keeps the files it was
+# started with even if a link such as reference moves.
+REFERENCE=$(readlink -f "$REFERENCE")
+CANDIDATE=$(readlink -f "$CANDIDATE")
+CANDIDATE_NET=$(readlink -f "$CANDIDATE_NET")
+REFERENCE_NET=$(readlink -f "$REFERENCE_NET")
+BOOK=$(readlink -f "$BOOK")
 RUN="sprt-$(basename "$CANDIDATE")-vs-$(basename "$REFERENCE")-$(date +%Y%m%d-%H%M%S)"
 timeout 30 git -C "$ENYO" fetch -q origin 2>/dev/null || true
-CANDIDATE_NAME=$(basename "$(readlink -f "$CANDIDATE")")
-REFERENCE_NAME=$(basename "$(readlink -f "$REFERENCE")")
-CANDIDATE_NET_NAME=$(basename "$(readlink -f "$CANDIDATE_NET")")
-REFERENCE_NET_NAME=$(basename "$(readlink -f "$REFERENCE_NET")")
+CANDIDATE_NAME=$(basename "$CANDIDATE")
+REFERENCE_NAME=$(basename "$REFERENCE")
+CANDIDATE_NET_NAME=$(basename "$CANDIDATE_NET")
+REFERENCE_NET_NAME=$(basename "$REFERENCE_NET")
 if [[ "$CANDIDATE_NAME" == stockfish* ]]; then
     CANDIDATE_NET_NAME="built-in"
 fi
@@ -159,10 +177,11 @@ else
 fi
 COMMENT="sprt: [$CANDIDATE_NAME, $CANDIDATE_NET_NAME$CANDIDATE_LIMIT] vs [$REFERENCE_NAME, $REFERENCE_NET_NAME$REFERENCE_LIMIT]"
 printf '%s\n' \
-    "--candidate $CANDIDATE" \
-    "--candidate-net $CANDIDATE_NET" \
-    "--reference $REFERENCE" \
-    "--reference-net $REFERENCE_NET" \
+    "--candidate $(tilde "$CANDIDATE")" \
+    "--candidate-net $(tilde "$CANDIDATE_NET")" \
+    "--reference $(tilde "$REFERENCE")" \
+    "--reference-net $(tilde "$REFERENCE_NET")" \
+    "--book $(tilde "$BOOK")" \
     "--games $GAMES" \
     "--alpha $ALPHA" \
     "--beta $BETA" \
@@ -176,7 +195,7 @@ forge sprt \
     --alpha "$ALPHA" \
     --beta "$BETA" \
     --comment "$COMMENT" \
-    --book ~/assets/books/AntiDraw_V2.1/WOMP_Openings_V1/WOMP_V1_+150_+159/WOMP_V1_6mvs_big_+140_+169.epd \
+    --book "$BOOK" \
     --candidate "$CANDIDATE" \
     --candidate-net "$CANDIDATE_NET" \
     --concurrency 1 \
