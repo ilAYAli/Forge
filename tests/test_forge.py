@@ -9234,6 +9234,32 @@ console.log(JSON.stringify(orderDashboardRuns([
             self.assertFalse((runs / "stopped" / "state" / "auto-resumed.json").exists())
             self.assertTrue(forge.stop_request_path(forge.load_manifest(runs / "stopped" / "manifest.json")).exists())
 
+    def test_resume_interrupted_releases_claims_silent_since_the_reboot(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = Path(tmp) / "runs"
+            run = self.write_retry_run(runs, "rebooted", failed=None)
+            manifest = forge.load_manifest(run / "manifest.json")
+            forge.claim_task(manifest, worker="worker-a", profile=None, lease_seconds=600, retry_failed=False)
+            task = manifest["tasks"][0]
+            # Its worker died three minutes ago: well inside the 10-minute lease.
+            claim_path = forge.task_claim_path(manifest, task)
+            payload = forge.read_json(claim_path)
+            payload["heartbeat_epoch"] = payload["claimed_epoch"] = time.time() - 180
+            forge.write_json(claim_path, payload)
+            forge.task_heartbeat_path(manifest, task).unlink(missing_ok=True)
+            with (
+                self.patch_runs_dir(runs),
+                mock.patch("forge_lib.workers.cmd_run_job", return_value=0) as run_job,
+                mock.patch("forge_lib.workers.boot_epoch", return_value=time.time() - 60),
+            ):
+                stdout = io.StringIO()
+                with contextlib.redirect_stdout(stdout):
+                    rc = forge.cmd_resume(self.retry_args(interrupted=True))
+            self.assertEqual(0, rc)
+            self.assertIn("released 1 expired claim(s)", stdout.getvalue())
+            self.assertNotIn("already active", stdout.getvalue())
+            run_job.assert_called_once()
+
     def test_resume_interrupted_is_forwarded_to_the_coordinator(self) -> None:
         self.assertIn("--interrupted", forge.run_control_command_args("resume", self.retry_args(interrupted=True)))
         self.assertNotIn("--interrupted", forge.run_control_command_args("resume", self.retry_args(run="r")))

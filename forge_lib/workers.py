@@ -3744,6 +3744,10 @@ def resume_run_paths(run: str | None, *, lease_seconds: int) -> list[tuple[str, 
 AUTO_RESUMED_NAME = "auto-resumed.json"
 # A run counts as interrupted only if it was active this close to the boot.
 INTERRUPTED_ACTIVITY_WINDOW_SECONDS = 1800.0
+# Workers heartbeat at least every 10 s: a claim silent this long in an
+# interrupted run belongs to a worker that died with the reboot. Waiting for
+# the 10-minute lease left a just-rebooted run "already active" forever.
+INTERRUPTED_SILENT_CLAIM_SECONDS = 120
 
 
 def boot_epoch() -> float | None:
@@ -4214,7 +4218,10 @@ def cmd_resume(args: argparse.Namespace) -> int:
         manifest = load_manifest(manifest_path)
         # Claims whose lease expired belong to workers that died (a reboot or
         # a crash); counting them as active left such a run stuck forever.
-        released = release_stale_claims(manifest, lease_seconds=int(args.lease_seconds))
+        silence = int(args.lease_seconds)
+        if bool(getattr(args, "interrupted", False)):
+            silence = min(silence, INTERRUPTED_SILENT_CLAIM_SECONDS)
+        released = release_stale_claims(manifest, lease_seconds=silence)
         if released:
             print(f"resume: {run_name} released {len(released)} expired claim(s)")
         active_count = run_active_task_count(manifest, lease_seconds=int(args.lease_seconds))
