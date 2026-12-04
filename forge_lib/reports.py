@@ -79,8 +79,9 @@ def reference_pattern(value: str) -> tuple[str, re.Pattern[str]]:
     pattern = Path(value).name if value else ".*"
     try:
         compiled = re.compile(pattern)
-    except re.error as exc:
-        raise ValueError(f"invalid reference net regexp {pattern!r}: {exc}") from exc
+    except re.error:
+        # Not a regular expression ('*', '*.nnue'): a shell wildcard, then.
+        compiled = re.compile(fnmatch.translate(pattern))
     return pattern, compiled
 
 

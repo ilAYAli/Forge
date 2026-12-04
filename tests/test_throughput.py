@@ -119,5 +119,15 @@ class UnassignedWorkerTests(unittest.TestCase):
                          [("pwa-llm", "max 50%"), ("pwa-mbp", "100%")])
 
 
+class ReferencePatternTests(unittest.TestCase):
+    def test_bare_wildcards_are_shell_patterns(self) -> None:
+        from forge_lib.reports import reference_pattern
+
+        for pattern, name, match in (("*", "reference.nn", True), ("*.nnue", "nn-1a298aa575a0.nnue", True),
+                                     ("*.nnue", "enyo-29.0.1.nn", False), ("nn-.*", "nn-1a298aa575a0.nnue", True)):
+            _text, compiled = reference_pattern(pattern)
+            self.assertEqual(bool(compiled.search(name)), match, (pattern, name))
+
+
 if __name__ == "__main__":
     unittest.main()
