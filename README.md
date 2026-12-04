@@ -328,6 +328,21 @@ forge del --all
 current, queued, and stalled runs. Deletion prompts for confirmation unless
 `--force` is supplied.
 
+### Reboots
+
+`forge resume` after a reboot or crash releases claims whose lease has expired
+(their workers are gone) and replays from the start any shard whose partial
+games stayed on a lost worker. `forge resume --interrupted` resumes every run
+that was interrupted, never one stopped with `forge stop`, finished, queued or
+deleted; [`scripts/systemd/forge-resume.service`](scripts/systemd/forge-resume.service)
+runs it at boot. Paused hosts (`forge worker set host:0`) stay out. A run
+resumed that way says so in its completion notice, since the pipeline that
+started it died with the reboot and did not record the result.
+
+While a run is live, its wait monitor brings back a worker whose processes
+vanished (a rebooted host), except a paused one. A host that drops out three
+times within an hour is given up on, with a `worker_given_up` notification.
+
 ## Retry Failed Work
 
 ```sh

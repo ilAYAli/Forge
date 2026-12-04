@@ -1013,6 +1013,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     resume.add_argument("run", nargs="?", help="Run name or run directory. Omit to resume the single current incomplete run.")
     resume.add_argument("--workers", help=WORKERS_ARG_HELP_RUN_DEFAULT)
+    resume.add_argument(
+        "--interrupted",
+        action="store_true",
+        help=(
+            "Resume every run a reboot or crash interrupted (never one stopped with forge stop, "
+            "finished, queued or deleted); run at boot by forge-resume.service."
+        ),
+    )
     resume.add_argument("--jobs", type=int, default=4, help="Maximum workers to prepare concurrently.")
     resume.add_argument("--task-attempts", type=int, default=2, help="Total attempts per task before final failure.")
     resume.add_argument("--coordinator-host", help="Coordinator hostname workers should SSH back to.")

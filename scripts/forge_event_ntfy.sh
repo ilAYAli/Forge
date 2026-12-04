@@ -56,6 +56,13 @@ elif event_name in ("task_done", "task_fail"):
     if log:
         lines.append(f"  • Log: {log}")
     print("\n".join(lines))
+elif event_name == "worker_given_up":
+    print("\n".join([
+        f"{base_title()} worker given up",
+        f"  • Run: {event.get('run', '')}",
+        f"  • Host: {event.get('host', '')} dropped out {event.get('attempts', '?')} times within an hour;"
+        " it is no longer brought back into this run",
+    ]))
 else:
     counts = event.get("counts") or {}
     workers = event.get("worker_results") or []
@@ -97,6 +104,9 @@ else:
             for item in failed[:6]
         )
         lines.append(f"  • Failed workers: {summary}")
+    if event.get("resumed_after_interruption"):
+        lines.append("  • Resumed after a reboot: the pipeline that started it did not see this result;"
+                     " record it by hand")
     print("\n".join(lines))
 PY
 )
@@ -120,6 +130,9 @@ elif event_name in ("task_done", "task_fail"):
     rc = event.get("rc")
     verb = "done" if event_name == "task_done" else "FAILED"
     print(f"Forge task {verb}: task={event.get('task', '')} rc={rc} log={event.get('log', '')}.")
+elif event_name == "worker_given_up":
+    print(f"Forge worker given up: host={event.get('host', '')} run={event.get('run', '')} "
+          f"dropped out {event.get('attempts', '?')} times within an hour.")
 else:
     state = event.get("state", "")
     run = event.get("run", "")
@@ -183,7 +196,9 @@ else:
         f"Forge run {verb}: run={run} state={state} "
         f"tasks={done}/{tasks} fail={failed}."
         f"{sprt_summary(run_dir)} log={run_dir}/deploy.log. "
-        "Inspect the result and continue the next task."
+        + ("It was resumed after a reboot, so the pipeline that started it did not record it: "
+           "record the result by hand. " if event.get("resumed_after_interruption") else "")
+        + "Inspect the result and continue the next task."
     )
 PY
 )

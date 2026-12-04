@@ -17,6 +17,8 @@ FINISHED_PROGRESS_CACHE_NAME = "finished-progress.jsonl"
 PROGRESS_GRAPH_VERSION = 9
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 WORKER_REDEPLOY_INTERVAL_SECONDS = 300.0
+WORKER_REDEPLOY_MAX_ATTEMPTS = 3
+WORKER_REDEPLOY_GIVE_UP_WINDOW_SECONDS = 3600.0
 SIGNED_PROGRESS_SERIES = {"balance", "elo", "llr"}
 ZERO_ORIGIN_PROGRESS_SERIES = {"balance", "llr"}
 SPRT_ELO_GRAPH_MIN_GAMES = 50
@@ -722,12 +724,25 @@ def missing_worker_specs(manifest_path: Path, summary: dict[str, Any]) -> list[s
         host = str(process.get("worker") or "").strip()
         if host:
             live[host] = live.get(host, 0) + 1
+    from .capacity import utilization_is_zero
+    from .holds import host_hold_limit
+
     specs = []
     for worker in workers:
         if not isinstance(worker, dict):
             continue
         host = str(worker.get("host") or "").strip()
         slots = configured_worker_slots(worker)
+        hold = host_hold_limit(host) if host else None
+        if hold is not None and utilization_is_zero(str(hold)):
+            # Paused with worker set host:0 (training, timing): not missing.
+            continue
+        if hold is not None:
+            # Limited (host:4, host:50%): it runs fewer than its run slots on
+            # purpose, so it is missing only when all its processes are gone.
+            if host and live.get(host, 0) == 0:
+                specs.append(f"{host}:{slots}")
+            continue
         if host and slots > live.get(host, 0):
             specs.append(f"{host}:{slots}")
     return specs
@@ -5623,6 +5638,8 @@ def _cmd_wait(args: argparse.Namespace) -> int:
     notify_command = getattr(args, "notify_command", None) or default_notify_command()
     last_line = ""
     worker_redeploy_at: dict[str, float] = {}
+    worker_redeploy_history: dict[str, list[float]] = {}
+    worker_redeploy_given_up: set[str] = set()
 
     def deleted() -> int:
         print(f"run deleted while waiting: {manifest_path.parent.name}", file=sys.stderr)
@@ -5685,6 +5702,9 @@ def _cmd_wait(args: argparse.Namespace) -> int:
                     payload[key] = finalization[key]
         if worker_cache_cleanup is not None:
             payload["worker_cache_cleanup"] = worker_cache_cleanup
+        if (state_dir(manifest) / "auto-resumed.json").exists():
+            # Resumed at boot: the pipeline that started it is gone.
+            payload["resumed_after_interruption"] = True
         write_json(run_summary_path(manifest_path), payload)
         try:
             record_sprt_completion(payload)
@@ -5792,8 +5812,27 @@ def _cmd_wait(args: argparse.Namespace) -> int:
             attempt_epoch = time.monotonic()
             for spec in missing_worker_specs(manifest_path, summary):
                 host = spec.rsplit(":", 1)[0]
+                if host in worker_redeploy_given_up:
+                    continue
                 if attempt_epoch - worker_redeploy_at.get(host, -math.inf) < WORKER_REDEPLOY_INTERVAL_SECONDS:
                     continue
+                # A host that keeps dropping out (rebooting again and again)
+                # is not brought back in a loop: give up and say so.
+                recent = [at for at in worker_redeploy_history.get(host, [])
+                          if attempt_epoch - at < WORKER_REDEPLOY_GIVE_UP_WINDOW_SECONDS]
+                if len(recent) >= WORKER_REDEPLOY_MAX_ATTEMPTS:
+                    worker_redeploy_given_up.add(host)
+                    print(f"wait: {host} dropped out {len(recent)} times; no longer restoring it", flush=True)
+                    if notify_command:
+                        run_notify_command(notify_command, {
+                            "event": "worker_given_up",
+                            "kind": summary_kind(summary),
+                            "run": manifest_path.parent.name,
+                            "host": host,
+                            "attempts": len(recent),
+                        }, wait=False)
+                    continue
+                worker_redeploy_history[host] = [*recent, attempt_epoch]
                 worker_redeploy_at[host] = attempt_epoch
                 print(f"wait: restoring missing worker capacity {spec}", flush=True)
                 subprocess.run(

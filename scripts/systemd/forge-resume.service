@@ -1,0 +1,24 @@
+# Resume Forge runs that a reboot (or crash) of the coordinator interrupted.
+#
+#   install -D -m 644 scripts/systemd/forge-resume.service ~/.config/systemd/user/forge-resume.service
+#   systemctl --user daemon-reload && systemctl --user enable forge-resume.service
+#   loginctl enable-linger "$USER"     # start at boot, without a login
+#
+# Only interrupted runs are resumed: never one stopped with forge stop, finished,
+# queued or deleted. Paused hosts (forge worker set host:0) stay out. What it
+# resumed is in `journalctl --user -u forge-resume`.
+[Unit]
+Description=Forge: resume runs interrupted by a reboot
+After=forge-web.service
+
+[Service]
+Type=oneshot
+# A user unit cannot order itself after the system's network-online.target:
+# this sleep is what waits for the network, Tailscale and the workers (often
+# rebooted too) to come back.
+ExecStartPre=/bin/sleep 90
+ExecStart=%h/.local/bin/forge resume --interrupted
+TimeoutStartSec=30min
+
+[Install]
+WantedBy=default.target

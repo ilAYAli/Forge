@@ -3739,6 +3739,104 @@ def resume_run_paths(run: str | None, *, lease_seconds: int) -> list[tuple[str, 
     summary = incomplete[0]
     return [materialized_run_paths(run_dir_for_name(str(summary["run"])), label=str(summary["run"]))]
 
+AUTO_RESUMED_NAME = "auto-resumed.json"
+# A run counts as interrupted only if it was active this close to the boot.
+INTERRUPTED_ACTIVITY_WINDOW_SECONDS = 1800.0
+
+
+def boot_epoch() -> float | None:
+    """When this host booted, or None if unknown."""
+    try:
+        for line in Path("/proc/stat").read_text(encoding="utf-8").splitlines():
+            if line.startswith("btime "):
+                return float(line.split()[1])
+    except (OSError, ValueError):
+        pass
+    try:
+        out = subprocess.run(["sysctl", "-n", "kern.boottime"], capture_output=True, text=True, timeout=5).stdout
+        match = re.search(r"sec = (\d+)", out)
+        return float(match.group(1)) if match else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def run_last_activity(run_dir: Path) -> float:
+    """Newest task state or claim (heartbeats, finished shards); 0 if none."""
+    newest = 0.0
+    for folder in (run_dir / "state", run_dir / "claims"):
+        if not folder.is_dir():
+            continue
+        for path in folder.rglob("*"):
+            try:
+                newest = max(newest, path.stat().st_mtime)
+            except OSError:
+                continue
+    return newest
+
+
+def process_command_line(pid: int) -> str | None:
+    """A process's command line, or None if it cannot be read."""
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+        return raw.replace(b"\0", b" ").decode("utf-8", errors="replace").strip()
+    except OSError:
+        pass
+    try:
+        result = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def wait_monitor_alive(run_dir: Path) -> bool:
+    """Whether the run's own wait monitor is running.
+
+    After a reboot the recorded PID can belong to another process; only a
+    `forge wait` for this run's manifest counts.
+    """
+    try:
+        pid = int(read_json(run_dir / "wait-monitor.json").get("pid") or 0)
+    except (OSError, SystemExit, TypeError, ValueError):
+        return False
+    if pid <= 0 or not process_is_alive(pid):
+        return False
+    command = process_command_line(pid)
+    if command is None:
+        return True  # cannot tell; leave the run alone
+    return " wait " in f" {command} " and str(run_dir / "manifest.json") in command
+
+
+def interrupted_run_paths(*, lease_seconds: int) -> list[tuple[str, Path, Path]]:
+    """Runs a reboot or crash interrupted: never stopped, finished, queued or deleted.
+
+    A run counts as interrupted when it has work left, nobody asked it to
+    stop (forge stop leaves a stop request), it is not waiting in the queue,
+    it had started (some task was claimed or done), its wait monitor is gone,
+    and it was active shortly before this host booted (or, without a reboot,
+    shortly before now). The last condition keeps old abandoned or stuck runs,
+    which never got a forge stop, from being restarted by a reboot.
+    """
+    booted = boot_epoch()
+    reference = booted if booted is not None else epoch()
+    active_since = reference - INTERRUPTED_ACTIVITY_WINDOW_SECONDS
+    targets = []
+    for summary in load_run_summaries(lease_seconds=lease_seconds):
+        if run_done(summary) or isinstance(summary.get("stop"), dict) or isinstance(summary.get("queue"), dict):
+            continue
+        counts = summary.get("counts") or {}
+        started = sum(int(counts.get(state) or 0) for state in ("done", "running", "claimed", "stale"))
+        if started == 0:
+            continue
+        run_dir = run_dir_for_name(str(summary["run"]))
+        if wait_monitor_alive(run_dir):
+            continue
+        if run_last_activity(run_dir) < active_since:
+            print(f"resume: {summary['run']} was not active before the reboot; left alone", file=sys.stderr)
+            continue
+        targets.append(materialized_run_paths(run_dir, label=str(summary["run"])))
+    return targets
+
+
 def worker_run_paths(run: str | None, *, lease_seconds: int) -> list[tuple[str, Path, Path]]:
     if run:
         return [materialized_run_paths(run_dir_from_arg(run), label=run)]
@@ -4089,7 +4187,26 @@ def cmd_resume(args: argparse.Namespace) -> int:
     coordinator_runs = configured_coordinator_runs()
     if coordinator_runs and status_can_delegate(args.run):
         return run_control_on_coordinator("resume", args, coordinator_runs)
-    targets = resume_run_paths(args.run, lease_seconds=args.lease_seconds)
+    if bool(getattr(args, "interrupted", False)):
+        if args.run:
+            raise SystemExit("resume --interrupted takes no run name")
+        targets = interrupted_run_paths(lease_seconds=args.lease_seconds)
+        if not targets:
+            print("resume: no interrupted runs")
+            return 0
+        for run_name, manifest_path, _workers_path in targets:
+            # Its pipeline (./nnue train) died with the reboot and will not
+            # record the result: the completion notice says so.
+            write_json(state_dir(load_manifest(manifest_path)) / AUTO_RESUMED_NAME, {
+                "schema": SCHEMA,
+                "run": run_name,
+                "resumed_at": now(),
+                "resumed_epoch": epoch(),
+                "host": socket.gethostname(),
+            })
+            print(f"resume: {run_name} was interrupted; resuming")
+    else:
+        targets = resume_run_paths(args.run, lease_seconds=args.lease_seconds)
     failed = 0
     for run_name, manifest_path, workers_path in targets:
         manifest = load_manifest(manifest_path)

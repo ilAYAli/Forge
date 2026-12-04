@@ -9193,6 +9193,110 @@ console.log(JSON.stringify(orderDashboardRuns([
             self.assertFalse(forge.task_claim_path(manifest, claimed[0]).exists())
             run_job.assert_called_once()
 
+    def test_resume_interrupted_takes_only_runs_a_reboot_interrupted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = Path(tmp) / "runs"
+            for name in ("interrupted", "stopped", "monitored", "unstarted", "abandoned"):
+                run = self.write_retry_run(runs, name, failed=None)
+                manifest = forge.load_manifest(run / "manifest.json")
+                if name != "unstarted":
+                    forge.claim_task(manifest, worker="worker-a", profile=None, lease_seconds=600,
+                                     retry_failed=False)
+                if name == "stopped":  # forge stop
+                    forge.write_json(forge.stop_request_path(manifest), {"schema": "forge.task.v1", "run": name})
+                if name == "monitored":  # its wait monitor is alive
+                    forge.write_json(run / "wait-monitor.json", {"pid": os.getpid()})
+                if name == "abandoned":  # no forge stop, but idle for days before the boot
+                    old = time.time() - 3 * 86400
+                    for path in run.rglob("*"):
+                        os.utime(path, (old, old))
+            self.write_retry_run(runs, "finished", failed=False)
+
+            with (
+                self.patch_runs_dir(runs),
+                mock.patch("forge_lib.workers.cmd_run_job", return_value=0) as run_job,
+                # The host booted a minute ago.
+                mock.patch("forge_lib.workers.boot_epoch", return_value=time.time() - 60),
+                mock.patch("forge_lib.workers.process_command_line",
+                           return_value=f"python3 forge.py wait --manifest {runs / 'monitored' / 'manifest.json'}"),
+            ):
+                self.assertEqual(["interrupted"],
+                                 [name for name, _m, _w in forge.interrupted_run_paths(lease_seconds=600)])
+                stdout = io.StringIO()
+                with contextlib.redirect_stdout(stdout):
+                    rc = forge.cmd_resume(self.retry_args(interrupted=True))
+
+            self.assertEqual(0, rc)
+            self.assertIn("resume: interrupted was interrupted; resuming", stdout.getvalue())
+            # Marked, so its completion notice says the result needs recording by hand.
+            marker = runs / "interrupted" / "state" / "auto-resumed.json"
+            self.assertTrue(marker.exists())
+            self.assertFalse((runs / "stopped" / "state" / "auto-resumed.json").exists())
+            self.assertTrue(forge.stop_request_path(forge.load_manifest(runs / "stopped" / "manifest.json")).exists())
+
+    def test_resume_interrupted_with_nothing_to_do(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = Path(tmp) / "runs"
+            self.write_retry_run(runs, "finished", failed=False)
+            with self.patch_runs_dir(runs), mock.patch("forge_lib.workers.cmd_run_job") as run_job:
+                stdout = io.StringIO()
+                with contextlib.redirect_stdout(stdout):
+                    rc = forge.cmd_resume(self.retry_args(interrupted=True))
+            self.assertEqual(0, rc)
+            self.assertIn("resume: no interrupted runs", stdout.getvalue())
+            run_job.assert_not_called()
+
+    def test_paused_hosts_stay_out_after_a_resume_or_rejoin(self) -> None:
+        from forge_lib import capacity
+
+        records = [{"host": "pwa-hak", "profile": "linux"}, {"host": "pwa-wrk", "profile": "linux"}]
+        holds = {"pwa-hak": "0%"}
+        with mock.patch.object(capacity, "host_hold_limit", side_effect=holds.get):
+            resolved = capacity.resolve_worker_records(records, {"timing": "fixed", "threads": 1, "memory_mb": 0},
+                                                       force=True, quiet=True)
+        self.assertEqual(["pwa-wrk"], [record["host"] for record in resolved])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "run"
+            run.mkdir()
+            forge.write_json(run / "workers.json", {"schema": "forge.workers.v1", "workers": [
+                {"host": "pwa-hak", "slots": 8}, {"host": "pwa-wrk", "slots": 16}]})
+            with mock.patch("forge_lib.holds.host_hold_limit", side_effect=holds.get):
+                specs = forge.missing_worker_specs(run / "manifest.json", {"worker_processes": []})
+        # The paused host is not missing, so the wait monitor never tries (or gives up on) it.
+        self.assertEqual(["pwa-wrk:16"], specs)
+
+    def test_limited_host_is_missing_only_when_all_its_processes_are_gone(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "run"
+            run.mkdir()
+            forge.write_json(run / "workers.json", {"schema": "forge.workers.v1", "workers": [
+                {"host": "pwa-5090", "slots": 8}]})
+            holds = {"pwa-5090": "4"}
+            running_four = {"worker_processes": [{"worker": "pwa-5090", "worker_id": f"pwa-5090#{i}"}
+                                                 for i in range(1, 5)]}
+            with mock.patch("forge_lib.holds.host_hold_limit", side_effect=holds.get):
+                # Limited to 4 and running 4 of its 8 run slots: on purpose, not missing.
+                self.assertEqual([], forge.missing_worker_specs(run / "manifest.json", running_four))
+                # Rebooted: nothing left, so it is restored (worker set applies the limit).
+                self.assertEqual(["pwa-5090:8"],
+                                 forge.missing_worker_specs(run / "manifest.json", {"worker_processes": []}))
+
+    def test_wait_monitor_alive_needs_the_runs_own_wait_process(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "run"
+            run.mkdir()
+            forge.write_json(run / "wait-monitor.json", {"pid": os.getpid()})
+            own = f"/usr/bin/python3 forge.py wait --manifest {run / 'manifest.json'} --lease-seconds 600"
+            with mock.patch("forge_lib.workers.process_command_line", return_value=own):
+                self.assertTrue(forge.wait_monitor_alive(run))
+            # After a reboot the PID belongs to something else.
+            with mock.patch("forge_lib.workers.process_command_line", return_value="/usr/sbin/sshd -D"):
+                self.assertFalse(forge.wait_monitor_alive(run))
+            other = own.replace(str(run), str(run) + "-other")
+            with mock.patch("forge_lib.workers.process_command_line", return_value=other):
+                self.assertFalse(forge.wait_monitor_alive(run))
+
     def test_resume_queues_stopped_run_when_another_run_is_active(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             runs = Path(tmp) / "runs"
