@@ -4093,6 +4093,11 @@ def cmd_resume(args: argparse.Namespace) -> int:
     failed = 0
     for run_name, manifest_path, workers_path in targets:
         manifest = load_manifest(manifest_path)
+        # Claims whose lease expired belong to workers that died (a reboot or
+        # a crash); counting them as active left such a run stuck forever.
+        released = release_stale_claims(manifest, lease_seconds=int(args.lease_seconds))
+        if released:
+            print(f"resume: {run_name} released {len(released)} expired claim(s)")
         active_count = run_active_task_count(manifest, lease_seconds=int(args.lease_seconds))
         if active_count > 0 and args.workers:
             raise SystemExit(

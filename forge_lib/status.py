@@ -2515,10 +2515,14 @@ def prepare_run_resume(manifest_path: Path, manifest: dict[str, Any]) -> dict[st
             continue
         missing = [path for path in task_outputs(task) if not path.is_file()]
         if missing:
-            raise SystemExit(
-                f"resume: {manifest_path.parent.name} cannot safely resume {task['id']}: "
-                f"checkpoint output is missing: {missing[0]}"
+            # The partial games stayed on a worker that is gone: replay the
+            # shard from the start rather than refuse the whole resume.
+            print(
+                f"resume: {manifest_path.parent.name}: {task['id']} checkpoint output is missing "
+                f"({missing[0]}); replaying it from the start",
+                file=sys.stderr,
             )
+            continue
         recoverable += done
         plans.append((str(task["id"]), done, total))
 

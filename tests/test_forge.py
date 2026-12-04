@@ -9165,6 +9165,34 @@ console.log(JSON.stringify(orderDashboardRuns([
             self.assertFalse(forge.stop_request_path(manifest).exists())
             self.assertIn("resume: active already active (1 task(s)); no workers launched", stdout.getvalue())
 
+    def test_resume_releases_expired_claims_and_launches_workers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = Path(tmp) / "runs"
+            run = self.write_retry_run(runs, "rebooted", failed=None)
+            manifest = forge.load_manifest(run / "manifest.json")
+            forge.claim_task(manifest, worker="worker-a", profile=None, lease_seconds=600, retry_failed=False)
+            claimed = [task for task in manifest["tasks"] if forge.task_claim_path(manifest, task).exists()]
+            self.assertEqual(1, len(claimed))
+            # The worker died (a reboot): its last heartbeat is long past the lease.
+            claim_path = forge.task_claim_path(manifest, claimed[0])
+            payload = forge.read_json(claim_path)
+            payload["heartbeat_epoch"] = payload["claimed_epoch"] = time.time() - 3600
+            forge.write_json(claim_path, payload)
+            forge.task_heartbeat_path(manifest, claimed[0]).unlink(missing_ok=True)
+            with (
+                self.patch_runs_dir(runs),
+                mock.patch("forge_lib.workers.cmd_run_job", return_value=0) as run_job,
+            ):
+                stdout = io.StringIO()
+                with contextlib.redirect_stdout(stdout):
+                    rc = forge.cmd_resume(self.retry_args(run="rebooted", lease_seconds=60))
+
+            self.assertEqual(0, rc)
+            self.assertIn("resume: rebooted released 1 expired claim(s)", stdout.getvalue())
+            self.assertNotIn("already active", stdout.getvalue())
+            self.assertFalse(forge.task_claim_path(manifest, claimed[0]).exists())
+            run_job.assert_called_once()
+
     def test_resume_queues_stopped_run_when_another_run_is_active(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             runs = Path(tmp) / "runs"
