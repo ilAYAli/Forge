@@ -35,28 +35,27 @@ template_dirs:
   - "~/.config/forge/templates"
 ```
 
-default workers:
-The name of the respective workers should likely be a hostname rather than worker1..workerN
+Default workers, used when a command is given no `--workers`. Each `host` is an
+SSH-reachable hostname; see [Workers](#workers) for every key.
 
 ~/.config/forge/workers.json
-```
+```json
 {
   "schema": "forge.workers.v1",
   "workers": [
     {
-      "host": "worker1",
-      "profile": "worker1",
-      "resources": ["cpu"]
+      "host": "gpu-box",
+      "profile": "linux",
+      "resources": ["cpu", "gpu"],
+      "env": {"CUDA_PATH": "/usr/local/cuda"}
     },
     {
-      "host": "worker2",
-      "profile": "worker2",
-      "python": "/opt/homebrew/bin/python3"
+      "host": "laptop",
+      "profile": "mac",
+      "python": "/opt/homebrew/bin/python3",
+      "cache_dir": "~/Library/Caches/forge"
     },
-    {
-      "host": "worker3",
-      "profile": "linux"
-    }
+    "linux-box"
   ]
 }
 ```
@@ -390,7 +389,9 @@ Workers files as JSON:
 ```
 
 Object workers support `host`, `profile`, `python`, `local`, `cache_dir`,
-`resources`, `env`, and `enabled`. The file lists the pool's hosts and how to
+`resources`, `env`, `path_map`, and `enabled`. `path_map` maps coordinator paths
+to this host's paths (`{"/home/me/assets": "/data/assets"}`), as a manifest's
+`path_maps` entry for the worker's profile would. The file lists the pool's hosts and how to
 reach them; it holds no capacity numbers (Forge measures each host, and
 `utilization` or `slots` values in it are ignored with a warning; use
 `forge worker set host:N` for a temporary limit). `resources` is a non-empty list
