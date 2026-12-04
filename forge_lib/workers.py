@@ -3100,6 +3100,8 @@ def run_control_command_args(name: str, args: argparse.Namespace) -> list[str]:
         command.append(str(args.run))
     if name == "extend":
         command.extend(["--games", str(args.games)])
+    if bool(getattr(args, "interrupted", False)):
+        command.append("--interrupted")
     if getattr(args, "workers", None):
         command.extend(["--workers", str(args.workers)])
     if bool(getattr(args, "wait", False)):

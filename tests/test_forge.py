@@ -9234,6 +9234,10 @@ console.log(JSON.stringify(orderDashboardRuns([
             self.assertFalse((runs / "stopped" / "state" / "auto-resumed.json").exists())
             self.assertTrue(forge.stop_request_path(forge.load_manifest(runs / "stopped" / "manifest.json")).exists())
 
+    def test_resume_interrupted_is_forwarded_to_the_coordinator(self) -> None:
+        self.assertIn("--interrupted", forge.run_control_command_args("resume", self.retry_args(interrupted=True)))
+        self.assertNotIn("--interrupted", forge.run_control_command_args("resume", self.retry_args(run="r")))
+
     def test_resume_interrupted_with_nothing_to_do(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             runs = Path(tmp) / "runs"
