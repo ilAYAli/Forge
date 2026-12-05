@@ -8,7 +8,7 @@
     "threads": "{threads}*{concurrency}",
     "memory_mb": "2*({hash}+64)*{concurrency}+64"
   },
-  "comment": "{candidate_net_name} vs {reference_net_name}",
+  "comment": "[{candidate_name}|{candidate_net_name}] vs [{reference_name}|{reference_net_name}]",
   "reports": [
     {
       "name": "score",

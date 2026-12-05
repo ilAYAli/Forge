@@ -921,7 +921,8 @@ def parse_run_options(raw_args: list[str]) -> tuple[argparse.Namespace, list[str
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--run")
     parser.add_argument("--extend")
-    parser.add_argument("--comment")
+    parser.add_argument("--comment", "--header", dest="comment")
+    parser.add_argument("--subject")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--replace", action="store_true")
     parser.add_argument("--retry-failed", action="store_true")
@@ -1245,7 +1246,10 @@ def expand_template(
     run_name = validate_run_name(str(safe_format(name_template, values)))
     values["run_name"] = run_name
     description = clean_manifest_text(safe_format(template.get("description"), values), label="description")
-    comment = clean_manifest_text(safe_format(template.get("comment"), values), label="comment")
+    # The header names what a result was played with, so it uses the files links point at.
+    link_names = resolved_link_names(template, params)
+    comment_values = {**values, **{f"{key}_name": name for key, name in link_names.items()}}
+    comment = clean_manifest_text(safe_format(template.get("comment"), comment_values), label="comment")
     work_dir = str(safe_format(template.get("work_dir") or ".", values))
     task_template = template.get("task")
     if not isinstance(task_template, dict):
@@ -1355,7 +1359,6 @@ def expand_template(
             "parameters": params,
         },
     }
-    link_names = resolved_link_names(template, params)
     if link_names:
         manifest["template"]["resolved_names"] = link_names
     if description:
@@ -1897,7 +1900,9 @@ def cmd_template_run(args: argparse.Namespace) -> int:
         output = expand_path(str(finalizer.get("output") or ""))
         if output.exists() and not run_options.replace:
             raise SystemExit(f"{output}: exists; pass --replace to overwrite")
-    comment = clean_manifest_text(run_options.comment, label="--comment")
+    header = clean_manifest_text(run_options.comment, label="--comment") or manifest.get("comment")
+    subject = clean_manifest_text(run_options.subject, label="--subject")
+    comment = " ".join(part for part in (header, subject) if part)
     if comment:
         manifest["comment"] = comment
     if run_options.print_manifest or run_options.dry_run:

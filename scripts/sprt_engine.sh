@@ -21,7 +21,7 @@ tilde() {
     fi
 }
 
-# The branch an engine was built from, so the run's comment says what is
+# The branch an engine was built from, so the run's header says what is
 # tested; a hash on main that no branch points at is "main".
 describe_engine() {
     local engine="$1" name hash repo labels=()
@@ -175,11 +175,11 @@ else
         REFERENCE_LIMIT=", ${REFERENCE_TC:-$TC}"
     fi
 fi
-COMMENT="[$CANDIDATE_NAME|$CANDIDATE_NET_NAME${CANDIDATE_LIMIT//, /|}] vs [$REFERENCE_NAME|$REFERENCE_NET_NAME${REFERENCE_LIMIT//, /|}]"
+HEADER="[$CANDIDATE_NAME|$CANDIDATE_NET_NAME${CANDIDATE_LIMIT//, /|}] vs [$REFERENCE_NAME|$REFERENCE_NET_NAME${REFERENCE_LIMIT//, /|}]"
 # What the candidate changes, from its commit subject.
+SUBJECT=
 if [[ "$CANDIDATE_NAME" == enyo_* ]]; then
     SUBJECT=$(git -C "$ENYO" log -1 --format=%s "${CANDIDATE_NAME#enyo_}" 2>/dev/null || true)
-    [[ -n "$SUBJECT" ]] && COMMENT+=" $SUBJECT"
 fi
 printf '%s\n' \
     "--candidate $(tilde "$CANDIDATE")" \
@@ -191,7 +191,7 @@ printf '%s\n' \
     "--alpha $ALPHA" \
     "--beta $BETA" \
     "${FORGE_LIMITS[*]}"
-echo "$COMMENT"
+echo "$HEADER${SUBJECT:+ $SUBJECT}"
 
 set +x
 forge sprt \
@@ -199,7 +199,8 @@ forge sprt \
     --wait \
     --alpha "$ALPHA" \
     --beta "$BETA" \
-    --comment "$COMMENT" \
+    --header "$HEADER" \
+    --subject "$SUBJECT" \
     --book "$BOOK" \
     --candidate "$CANDIDATE" \
     --candidate-net "$CANDIDATE_NET" \
