@@ -1771,6 +1771,7 @@ _HTML = r"""<!DOCTYPE html>
         || (selfplayNames.has('wins') && selfplayNames.has('losses') && selfplayNames.has('draws'));
       const labelingSeries = isLabelingGraph ? allSeries : [];
       const isTrainingGraph = ['train', 'distributed-train'].includes(String(run?.kind || '').toLowerCase());
+      const isSpsaGraph = String(run?.kind || '').toLowerCase() === 'spsa';
       const primary = eloSeries || allSeries.find(s => graphSeriesName(s.name) !== 'ci') || null;
       if (!primary) return '';
       const overlay = llrSeries && llrSeries !== primary ? llrSeries : null;
@@ -1787,10 +1788,12 @@ _HTML = r"""<!DOCTYPE html>
         ? graphCombinedRowHtml(genericSeries, graph, xTotal, {plotAll: true, valueSuffix: ''})
         : isLabelingGraph
         ? graphCombinedRowHtml(labelingSeries, graph, xTotal)
+        : isSpsaGraph
+        ? graphCombinedRowHtml(genericSeries, graph, xTotal, {plotAll: true, valueSuffix: '%'})
         : genericSeries.map(s => s === primary
           ? graphRowHtml(s, options, graph, xTotal, bandSeries, overlay)
           : graphRowHtml(s, options, graph, xTotal)).join('');
-      const graphTitle = isSelfplayGraph ? 'selfplay' : isLabelingGraph ? 'labeling' : title;
+      const graphTitle = isSelfplayGraph ? 'selfplay' : isLabelingGraph ? 'labeling' : isSpsaGraph ? 'parameter change, % of range' : title;
       const unit = isLabelingGraph
         ? ' · aggregate records/s over records scanned'
         : isSelfplayGraph

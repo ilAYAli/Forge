@@ -214,7 +214,8 @@ def prepare_spsa_template_parameters(params: dict[str, Any]) -> dict[str, Any]:
         "games": rounds * 2,
         "seed": seed,
         "start_iteration": start_iteration,
-        "target_iteration": start_iteration + iterations,
+        "iteration_tickets": shards,
+        "target_iteration": start_iteration + iterations * shards,
         "uci": normalize_common_uci(common_uci),
         "parameter_definitions": parameters,
         "parameter_source": {
@@ -240,7 +241,9 @@ def attach_spsa_manifest_config(manifest: dict[str, Any], params: dict[str, Any]
         shard_games.append(positive_int(progress.get("games"), label=f"{task['id']}.games"))
     manifest["spsa"] = {
         "schema": CONFIG_SCHEMA,
+        "mode": "async",
         "iterations": int(params["iterations"]),
+        "iteration_tickets": int(params["iteration_tickets"]),
         "start_iteration": int(params["start_iteration"]),
         "target_iteration": int(params["target_iteration"]),
         "rounds": int(params["rounds"]),
@@ -259,6 +262,7 @@ def attach_spsa_manifest_config(manifest: dict[str, Any], params: dict[str, Any]
             "parameter_source",
             "initial_state",
             "start_iteration",
+            "iteration_tickets",
             "target_iteration",
             "engine_shell",
             "book_shell",
@@ -368,6 +372,14 @@ def spsa_progress_iteration(config: dict[str, Any], iteration: int) -> int:
     return iteration - spsa_start_iteration(config)
 
 
+def spsa_is_async(config: dict[str, Any]) -> bool:
+    return config.get("mode") == "async"
+
+
+def spsa_iteration_tickets(config: dict[str, Any]) -> int:
+    return max(1, int(config.get("iteration_tickets", 1)))
+
+
 def config_digest(config: dict[str, Any]) -> str:
     stable = {
         key: config[key]
@@ -377,6 +389,9 @@ def config_digest(config: dict[str, Any]) -> str:
         stable["start_iteration"] = spsa_start_iteration(config)
     if "target_iteration" in config:
         stable["target_iteration"] = spsa_target_iteration(config)
+    if spsa_is_async(config):
+        stable["mode"] = "async"
+        stable["iteration_tickets"] = spsa_iteration_tickets(config)
     encoded = json.dumps(stable, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
@@ -398,11 +413,12 @@ def new_coordinator_state(manifest: dict[str, Any]) -> dict[str, Any]:
     initial = config.get("initial_state")
     if not isinstance(initial, dict):
         raise SystemExit("SPSA manifest has no initial state")
-    return {
+    state = {
         "schema": STATE_SCHEMA,
         "run": str(manifest["name"]),
         "config_sha256": config_digest(config),
         "iterations": int(config["iterations"]),
+        "iteration_tickets": spsa_iteration_tickets(config),
         "start_iteration": spsa_start_iteration(config),
         "target_iteration": spsa_target_iteration(config),
         "k": int(initial["k"]),
@@ -411,6 +427,10 @@ def new_coordinator_state(manifest: dict[str, Any]) -> dict[str, Any]:
         "current": None,
         "updated_at": now(),
     }
+    if spsa_is_async(config):
+        state["issued"] = int(initial["k"])
+        state["tickets"] = {}
+    return state
 
 
 def load_coordinator_state(manifest_path: Path, manifest: dict[str, Any]) -> dict[str, Any]:
@@ -432,6 +452,7 @@ def public_state(state: dict[str, Any]) -> dict[str, Any]:
     public = {
         "k": int(state["k"]),
         "iterations": int(state["iterations"]),
+        "iteration_tickets": int(state.get("iteration_tickets", 1)),
         "start_iteration": int(state["start_iteration"]),
         "target_iteration": int(state["target_iteration"]),
         "names": list(state["names"]),
@@ -468,14 +489,17 @@ def schedules(parameter: dict[str, Any], k: int, total: int) -> tuple[float, flo
     return a / (big_a + k) ** ALPHA, c / k ** GAMMA
 
 
-def create_iteration(config: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
-    k = int(state["k"]) + 1
+def perturbation(
+    config: dict[str, Any],
+    theta_values: list[float],
+    k: int,
+) -> tuple[list[int], dict[str, int], dict[str, int]]:
     total = spsa_target_iteration(config)
     rng = random.Random(f"forge-spsa:{config['seed']}:{k}")
     flips: list[int] = []
     plus: dict[str, int] = {}
     minus: dict[str, int] = {}
-    for parameter, theta in zip(config["parameters"], state["theta"]):
+    for parameter, theta in zip(config["parameters"], theta_values):
         _a_k, c_k = schedules(parameter, k, total)
         flip = rng.choice((-1, 1))
         flips.append(flip)
@@ -484,6 +508,29 @@ def create_iteration(config: dict[str, Any], state: dict[str, Any]) -> dict[str,
         name = str(parameter["name"])
         plus[name] = round(min(maximum, max(minimum, float(theta) + c_k * flip)))
         minus[name] = round(min(maximum, max(minimum, float(theta) - c_k * flip)))
+    return flips, plus, minus
+
+
+def apply_spsa_update(
+    config: dict[str, Any],
+    theta_values: list[float],
+    flips: list[int],
+    k: int,
+    result: float,
+    weight: float = 1.0,
+) -> list[float]:
+    total = spsa_target_iteration(config)
+    updated = list(theta_values)
+    for index, (parameter, flip) in enumerate(zip(config["parameters"], flips)):
+        a_k, c_k = schedules(parameter, k, total)
+        value = float(updated[index]) + weight * (a_k / c_k) * int(flip) * result
+        updated[index] = min(float(parameter["max"]), max(float(parameter["min"]), value))
+    return updated
+
+
+def create_iteration(config: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
+    k = int(state["k"]) + 1
+    flips, plus, minus = perturbation(config, state["theta"], k)
     return {
         "iteration": k,
         "flips": flips,
@@ -513,6 +560,10 @@ def update_iteration_timing(state: dict[str, Any], current: dict[str, Any]) -> N
     elapsed = iteration_elapsed_seconds(current)
     if elapsed is None:
         return
+    record_iteration_seconds(state, elapsed)
+
+
+def record_iteration_seconds(state: dict[str, Any], elapsed: float) -> None:
     previous = state.get("iteration_seconds_ema")
     if isinstance(previous, (int, float)) and previous > 0:
         elapsed = float(previous) * 0.8 + elapsed * 0.2
@@ -526,6 +577,8 @@ def spsa_next_payload(manifest_path: Path, shard_index: int) -> dict[str, Any]:
     shards = int(config["shards"])
     if not 0 <= shard_index < shards:
         raise SystemExit(f"SPSA shard index {shard_index} is outside 0..{shards - 1}")
+    if spsa_is_async(config):
+        return async_next_payload(manifest_path, manifest, config, shard_index)
     with locked_spsa_state(manifest_path):
         state = load_coordinator_state(manifest_path, manifest)
         if int(state["k"]) >= spsa_target_iteration(config):
@@ -556,6 +609,200 @@ def spsa_next_payload(manifest_path: Path, shard_index: int) -> dict[str, Any]:
             "plus": dict(current["plus"]),
             "minus": dict(current["minus"]),
             "seed": int(config["seed"]) + int(current["iteration"]) * shards + shard_index,
+        }
+
+
+SPSA_GRAPH_TOP_MOVERS = 5
+SPSA_GRAPH_MAX_POINTS = 400
+_SPSA_GRAPH_CACHE: dict[str, tuple[tuple[int, int], dict[str, Any] | None]] = {}
+
+
+def spsa_theta_graph(manifest: dict[str, Any], run_dir: Path) -> dict[str, Any] | None:
+    """Parameter movement over iterations, read from the coordinator's spsa.csv."""
+    config = manifest.get("spsa")
+    if not isinstance(config, dict) or config.get("schema") != CONFIG_SCHEMA:
+        return None
+    path = run_dir / "spsa.csv"
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    stamp = (stat.st_mtime_ns, stat.st_size)
+    cached = _SPSA_GRAPH_CACHE.get(str(path))
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+    graph = build_spsa_theta_graph(config, path)
+    _SPSA_GRAPH_CACHE[str(path)] = (stamp, graph)
+    return graph
+
+
+def build_spsa_theta_graph(config: dict[str, Any], path: Path) -> dict[str, Any] | None:
+    try:
+        with path.open(newline="", encoding="utf-8") as handle:
+            rows = list(csv.reader(handle))
+    except OSError:
+        return None
+    if len(rows) < 3:
+        return None
+    parameters = config["parameters"]
+    names = [str(parameter["name"]) for parameter in parameters]
+    try:
+        columns = [rows[0].index(name) for name in names]
+    except ValueError:
+        return None
+    initial = [float(value) for value in config["initial_state"]["theta"]]
+    spans = [
+        max(float(parameter["max"]) - float(parameter["min"]), 1e-12)
+        for parameter in parameters
+    ]
+    tickets = spsa_iteration_tickets(config)
+    xs: list[float] = []
+    changes: list[list[float]] = []
+    for index, row in enumerate(rows[1:], 1):
+        try:
+            theta = [float(row[column]) for column in columns]
+        except (ValueError, IndexError):
+            continue
+        xs.append(index / tickets)
+        changes.append([
+            100.0 * (value - start) / span
+            for value, start, span in zip(theta, initial, spans)
+        ])
+    if len(xs) < 2:
+        return None
+
+    step = max(1, math.ceil(len(xs) / SPSA_GRAPH_MAX_POINTS))
+    picks = sorted({*range(step - 1, len(xs), step), len(xs) - 1})
+
+    def points(values: list[float]) -> list[dict[str, float]]:
+        return [{"x": 0.0, "y": 0.0}] + [{"x": xs[i], "y": values[i]} for i in picks]
+
+    movement = [sum(abs(value) for value in row) / len(row) for row in changes]
+    series: list[dict[str, Any]] = [
+        {"name": "movement", "points": points(movement), "scale": "linear", "min": 0.0},
+    ]
+    final = changes[-1]
+    movers = sorted(range(len(names)), key=lambda i: -abs(final[i]))[:SPSA_GRAPH_TOP_MOVERS]
+    for index in movers:
+        if final[index] == 0.0:
+            continue
+        series.append({
+            "name": names[index],
+            "points": points([row[index] for row in changes]),
+            "scale": "symmetric",
+        })
+    return {
+        "x_unit": "iterations",
+        "x_total": int(config["iterations"]),
+        "series": series,
+    }
+
+
+def completed_iterations(config: dict[str, Any], state: dict[str, Any]) -> int:
+    done = int(state["k"]) - spsa_start_iteration(config)
+    return max(0, done) // spsa_iteration_tickets(config)
+
+
+def async_ticket_payload(
+    config: dict[str, Any],
+    state: dict[str, Any],
+    ticket: dict[str, Any],
+    shard_index: int,
+) -> dict[str, Any]:
+    return {
+        "status": "work",
+        "iteration": int(ticket["iteration"]),
+        "batch_iteration": completed_iterations(config, state),
+        "iterations": int(config["iterations"]),
+        "plus": dict(ticket["plus"]),
+        "minus": dict(ticket["minus"]),
+        "seed": int(config["seed"]) + int(ticket["iteration"]) * int(config["shards"]) + shard_index,
+    }
+
+
+def async_next_payload(
+    manifest_path: Path,
+    manifest: dict[str, Any],
+    config: dict[str, Any],
+    shard_index: int,
+) -> dict[str, Any]:
+    target = spsa_target_iteration(config)
+    with locked_spsa_state(manifest_path):
+        state = load_coordinator_state(manifest_path, manifest)
+        tickets = state["tickets"]
+        key = str(shard_index)
+        ticket = tickets.get(key)
+        if ticket is None:
+            if int(state["issued"]) >= target:
+                if tickets:
+                    return {
+                        "status": "wait",
+                        "outstanding": len(tickets),
+                        "iteration": int(state["k"]),
+                    }
+                save_coordinator_state(manifest_path, manifest, state)
+                return {"status": "done", **public_state(state)}
+            k = int(state["issued"]) + 1
+            flips, plus, minus = perturbation(config, state["theta"], k)
+            ticket = {
+                "iteration": k,
+                "flips": flips,
+                "plus": plus,
+                "minus": minus,
+                "created_at": now(),
+            }
+            tickets[key] = ticket
+            state["issued"] = k
+            if not isinstance(state.get("last_completed_epoch"), (int, float)):
+                state["last_completed_epoch"] = time.time()
+            save_coordinator_state(manifest_path, manifest, state)
+        return async_ticket_payload(config, state, ticket, shard_index)
+
+
+def async_submit_payload(
+    manifest_path: Path,
+    manifest: dict[str, Any],
+    config: dict[str, Any],
+    shard_index: int,
+    iteration: int,
+    result: dict[str, int],
+) -> dict[str, Any]:
+    with locked_spsa_state(manifest_path):
+        state = load_coordinator_state(manifest_path, manifest)
+        ticket = state["tickets"].get(str(shard_index))
+        if ticket is None or int(ticket["iteration"]) != iteration:
+            if iteration > int(state["issued"]):
+                raise SystemExit(f"SPSA submission is for unissued iteration {iteration}")
+            return {"status": "duplicate", "iteration": iteration}
+        games = int(result["games"])
+        score = (int(result["wins"]) - int(result["losses"])) / games
+        # A ticket is a fraction of a lockstep iteration; weighting by its share
+        # of the iteration's games keeps the expected step per iteration equal.
+        weight = games / sum(int(value) for value in config["shard_games"])
+        state["theta"] = apply_spsa_update(
+            config, state["theta"], ticket["flips"], iteration, score, weight
+        )
+        del state["tickets"][str(shard_index)]
+        state["k"] = int(state["k"]) + 1
+        now_epoch = time.time()
+        previous = state.get("last_completed_epoch")
+        if isinstance(previous, (int, float)) and now_epoch > previous:
+            record_iteration_seconds(
+                state, (now_epoch - previous) * spsa_iteration_tickets(config)
+            )
+        state["last_completed_epoch"] = now_epoch
+        save_coordinator_state(manifest_path, manifest, state)
+        append_spsa_csv(manifest_path, config, state, score, games)
+        return {
+            "status": "advanced",
+            "iteration": iteration,
+            "batch_iteration": completed_iterations(config, state),
+            "iterations": int(config["iterations"]),
+            "games": games,
+            "wins": int(result["wins"]),
+            "losses": int(result["losses"]),
+            "draws": int(result["draws"]),
+            "result": score,
         }
 
 
@@ -595,12 +842,9 @@ def advance_iteration(
     draws = sum(int(result["draws"]) for result in ordered)
     result = (wins - losses) / games
     iteration = int(current["iteration"])
-    theta = list(state["theta"])
-    for index, (parameter, flip) in enumerate(zip(config["parameters"], current["flips"])):
-        a_k, c_k = schedules(parameter, iteration, spsa_target_iteration(config))
-        value = float(theta[index]) + (a_k / c_k) * int(flip) * result
-        theta[index] = min(float(parameter["max"]), max(float(parameter["min"]), value))
-    state["theta"] = theta
+    state["theta"] = apply_spsa_update(
+        config, state["theta"], current["flips"], iteration, result
+    )
     state["k"] = iteration
     update_iteration_timing(state, current)
     state["current"] = None
@@ -639,6 +883,10 @@ def spsa_submit_payload(
         raise SystemExit("SPSA W/L/D does not add up to games")
 
     result = {"wins": wins, "losses": losses, "draws": draws, "games": games}
+    if spsa_is_async(config):
+        return async_submit_payload(
+            manifest_path, manifest, config, shard_index, iteration, result
+        )
     with locked_spsa_state(manifest_path):
         state = load_coordinator_state(manifest_path, manifest)
         current = state.get("current")
@@ -786,7 +1034,9 @@ def cmd_spsa_worker(args: argparse.Namespace) -> int:
         status = assignment.get("status")
         if status == "done":
             write_json(expand_path(args.output), assignment)
-            completed = int(assignment["k"]) - int(assignment["start_iteration"])
+            completed = (
+                int(assignment["k"]) - int(assignment["start_iteration"])
+            ) // int(assignment.get("iteration_tickets", 1))
             print(
                 f"SPSA complete {completed}/{assignment['iterations']} "
                 f"total={assignment['k']} shard={args.shard_index}",
@@ -811,8 +1061,9 @@ def cmd_spsa_worker(args: argparse.Namespace) -> int:
             "--games", str(result["games"]),
         ])
         score = (result["wins"] - result["losses"]) / result["games"]
+        batch_iteration = response.get("batch_iteration", assignment["batch_iteration"])
         print(
-            f"SPSA iteration {assignment['batch_iteration']}/{assignment['iterations']} "
+            f"SPSA iteration {batch_iteration}/{assignment['iterations']} "
             f"total={assignment['iteration']} "
             f"shard={args.shard_index} games={result['games']} "
             f"result={score:+.3f} status={response['status']}",

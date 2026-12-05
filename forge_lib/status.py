@@ -14,7 +14,7 @@ from .tasks import *
 QUEUE_MONITOR_NAME = "queue-monitor.json"
 PROGRESS_HISTORY_NAME = "progress-history.jsonl"
 FINISHED_PROGRESS_CACHE_NAME = "finished-progress.jsonl"
-PROGRESS_GRAPH_VERSION = 9
+PROGRESS_GRAPH_VERSION = 10
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 WORKER_REDEPLOY_INTERVAL_SECONDS = 300.0
 WORKER_REDEPLOY_MAX_ATTEMPTS = 3
@@ -1298,7 +1298,8 @@ def spsa_summary_progress(summary: dict[str, Any]) -> str:
 
     start = int(state.get("start_iteration", config.get("start_iteration", 0)))
     total = int(state.get("iterations", config.get("iterations", 0)))
-    done = min(total, max(0, int(state.get("k", start)) - start))
+    tickets = max(1, int(state.get("iteration_tickets", config.get("iteration_tickets", 1))))
+    done = min(total, max(0, int(state.get("k", start)) - start) // tickets)
     parts = [f"iterations={done}/{total}"]
 
     iteration_seconds = state.get("iteration_seconds_ema")
@@ -5316,6 +5317,12 @@ def status_summary(
         current_progress_graph,
         completed_tasks=counts["done"],
     )
+    if manifest_kind == "spsa":
+        from .spsa import spsa_theta_graph
+
+        theta_graph = spsa_theta_graph(manifest, state_dir(manifest).parent)
+        if theta_graph is not None:
+            progress_graph = {"version": PROGRESS_GRAPH_VERSION, **theta_graph}
     worker_processes = worker_process_status_rows(
         manifest,
         pending=counts["pending"],

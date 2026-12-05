@@ -2,7 +2,7 @@
   "schema": "forge.template.v1",
   "name": "spsa",
   "kind": "spsa",
-  "description": "Tune UCI parameters with distributed fixed-game SPSA matches",
+  "description": "Tune UCI parameters with asynchronous distributed fixed-game SPSA matches",
   "resources": {
     "timing": "timed",
     "threads": "{threads}*{concurrency}",
@@ -44,16 +44,16 @@
     "iterations": {
       "type": "int",
       "default": 1000,
-      "help": "New sequential SPSA iterations to run from the loaded state"
+      "help": "SPSA iterations to run from the loaded state; each is rounds paired openings, played as one asynchronous perturbation per shard"
     },
     "rounds": {
       "type": "int",
       "default": 14,
-      "help": "Paired opening rounds per iteration; games are twice this value"
+      "help": "Paired opening rounds per iteration, split across shards; games are twice this value"
     },
     "shards": {
       "type": "int",
-      "help": "Fixed-game match shards per iteration; defaults to available slots, capped at rounds"
+      "help": "Concurrent match shards, each applying its own perturbation result independently; defaults to available slots, capped at rounds"
     },
     "concurrency": {
       "type": "int",
@@ -110,7 +110,7 @@
     "poll_seconds": {
       "type": "float",
       "default": 1.0,
-      "help": "Barrier polling interval between iterations"
+      "help": "Polling interval while the last outstanding perturbations finish"
     }
   },
   "requirements": {

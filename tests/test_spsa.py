@@ -113,6 +113,187 @@ class SpsaCoordinatorTests(unittest.TestCase):
             self.assertEqual(["alpha"], exported["names"])
             self.assertTrue((root / "spsa.csv").is_file())
 
+    def make_async_manifest(
+        self,
+        root: Path,
+        *,
+        iterations: int = 2,
+        start_iteration: int = 0,
+    ) -> Path:
+        manifest_path = self.make_manifest(root, start_iteration=start_iteration)
+        manifest = forge.read_json(manifest_path)
+        config = manifest["spsa"]
+        config.update({
+            "mode": "async",
+            "iterations": iterations,
+            "iteration_tickets": 2,
+            "target_iteration": start_iteration + iterations * 2,
+        })
+        forge.write_json(manifest_path, manifest)
+        return manifest_path
+
+    def test_async_shards_apply_results_without_waiting_for_each_other(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge-spsa-") as tmp:
+            root = Path(tmp)
+            manifest_path = self.make_async_manifest(root)
+
+            first = forge.spsa_next_payload(manifest_path, 0)
+            second = forge.spsa_next_payload(manifest_path, 1)
+            self.assertEqual(["work", "work"], [first["status"], second["status"]])
+            self.assertEqual([1, 2], [first["iteration"], second["iteration"]])
+            self.assertNotEqual(first["seed"], second["seed"])
+            self.assertEqual(first, forge.spsa_next_payload(manifest_path, 0))
+
+            applied = forge.spsa_submit_payload(
+                manifest_path, 0, 1, wins=2, losses=0, draws=0, games=2
+            )
+            self.assertEqual("advanced", applied["status"])
+            self.assertEqual(1.0, applied["result"])
+            state = json.loads((root / "spsa-state.json").read_text())
+            self.assertEqual(1, state["k"])
+            self.assertNotEqual([5.0], state["theta"])
+
+            third = forge.spsa_next_payload(manifest_path, 0)
+            self.assertEqual("work", third["status"])
+            self.assertEqual(3, third["iteration"])
+
+            duplicate = forge.spsa_submit_payload(
+                manifest_path, 0, 1, wins=2, losses=0, draws=0, games=2
+            )
+            self.assertEqual("duplicate", duplicate["status"])
+            self.assertEqual(1, json.loads((root / "spsa-state.json").read_text())["k"])
+
+    def test_async_run_finishes_after_every_ticket_is_applied(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge-spsa-") as tmp:
+            root = Path(tmp)
+            manifest_path = self.make_async_manifest(root)
+
+            self.assertEqual(1, forge.spsa_next_payload(manifest_path, 0)["iteration"])
+            self.assertEqual(2, forge.spsa_next_payload(manifest_path, 1)["iteration"])
+            forge.spsa_submit_payload(manifest_path, 1, 2, wins=0, losses=2, draws=0, games=2)
+            self.assertEqual(3, forge.spsa_next_payload(manifest_path, 1)["iteration"])
+            forge.spsa_submit_payload(manifest_path, 0, 1, wins=1, losses=0, draws=1, games=2)
+            self.assertEqual(4, forge.spsa_next_payload(manifest_path, 0)["iteration"])
+            forge.spsa_submit_payload(manifest_path, 1, 3, wins=1, losses=1, draws=0, games=2)
+
+            waiting = forge.spsa_next_payload(manifest_path, 1)
+            self.assertEqual("wait", waiting["status"])
+            self.assertEqual(1, waiting["outstanding"])
+            forge.spsa_submit_payload(manifest_path, 0, 4, wins=2, losses=0, draws=0, games=2)
+
+            done = forge.spsa_next_payload(manifest_path, 1)
+            self.assertEqual("done", done["status"])
+            self.assertEqual(4, done["k"])
+            self.assertEqual(2, done["iteration_tickets"])
+            self.assertEqual(5, len((root / "spsa.csv").read_text().splitlines()))
+            exported = json.loads((root / "exported-state.json").read_text())
+            self.assertEqual(4, exported["k"])
+
+    def test_async_ticket_step_is_its_share_of_an_iteration(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge-spsa-") as tmp:
+            root = Path(tmp)
+            manifest_path = self.make_async_manifest(root, iterations=10)
+            config = forge.read_json(manifest_path)["spsa"]
+
+            forge.spsa_next_payload(manifest_path, 0)
+            forge.spsa_submit_payload(manifest_path, 0, 1, wins=2, losses=0, draws=0, games=2)
+
+            flips, _plus, _minus = forge.perturbation(config, [5.0], 1)
+            a_k, c_k = forge.schedules(config["parameters"][0], 1, config["target_iteration"])
+            state = json.loads((root / "spsa-state.json").read_text())
+            self.assertAlmostEqual(5.0 + 0.5 * (a_k / c_k) * flips[0], state["theta"][0])
+
+    def test_async_expected_gain_per_iteration_matches_lockstep(self) -> None:
+        wide = dict(parameter(), min=-1e9, max=1e9)
+
+        def total_gain(config: dict, steps: int, weight: float) -> float:
+            theta = [0.0]
+            for k in range(1, steps + 1):
+                theta = forge.apply_spsa_update(config, theta, [1], k, 1.0, weight)
+            return theta[0]
+
+        iterations, shards = 200, 8
+        lockstep = {"parameters": [wide], "iterations": iterations, "target_iteration": iterations}
+        asynchronous = {"parameters": [wide], "iterations": iterations, "target_iteration": iterations * shards}
+
+        expected = total_gain(lockstep, iterations, 1.0)
+        actual = total_gain(asynchronous, iterations * shards, 1.0 / shards)
+
+        self.assertAlmostEqual(expected, actual, delta=0.03 * expected)
+        unweighted = total_gain(asynchronous, iterations * shards, 1.0)
+        self.assertGreater(unweighted, 5 * expected)
+
+    def theta_graph_manifest(self, names: list[str]) -> dict:
+        return {"spsa": {
+            "schema": forge.CONFIG_SCHEMA,
+            "iterations": 4,
+            "iteration_tickets": 2,
+            "parameters": [dict(parameter(name), min=0.0, max=10.0) for name in names],
+            "initial_state": {"k": 0, "names": names, "theta": [5.0] * len(names)},
+        }}
+
+    def test_theta_graph_shows_parameter_movement_per_iteration(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge-spsa-graph-") as tmp:
+            root = Path(tmp)
+            (root / "spsa.csv").write_text(
+                "iter,result,games,alpha,beta,gamma\n"
+                "1,+0.5,2,5.5,5.0,4.0\n"
+                "2,+0.5,2,6.0,5.0,3.0\n"
+                "3,+0.5,2,6.5,5.0,2.0\n"
+                "4,+0.5,2,7.0,5.0,"
+            )
+
+            graph = forge.spsa_theta_graph(
+                self.theta_graph_manifest(["alpha", "beta", "gamma"]), root
+            )
+
+            self.assertEqual("iterations", graph["x_unit"])
+            self.assertEqual(4, graph["x_total"])
+            self.assertEqual(["movement", "gamma", "alpha"], [s["name"] for s in graph["series"]])
+            movement, gamma, alpha = graph["series"]
+            self.assertEqual([0.0, 5.0, 10.0, 15.0], [p["y"] for p in alpha["points"]])
+            self.assertEqual([0.0, -10.0, -20.0, -30.0], [p["y"] for p in gamma["points"]])
+            self.assertEqual([0.5, 1.0, 1.5], [p["x"] for p in alpha["points"][1:]])
+            self.assertEqual("symmetric", alpha["scale"])
+            self.assertAlmostEqual((15.0 + 30.0) / 3, movement["points"][-1]["y"])
+
+    def test_theta_graph_is_absent_without_a_history(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge-spsa-graph-") as tmp:
+            root = Path(tmp)
+            manifest = self.theta_graph_manifest(["alpha"])
+            self.assertIsNone(forge.spsa_theta_graph(manifest, root))
+            (root / "spsa.csv").write_text("iter,result,games,alpha\n1,+0.5,2,5.5\n")
+            self.assertIsNone(forge.spsa_theta_graph(manifest, root))
+
+    def test_async_status_counts_iterations_not_tickets(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge-spsa-status-") as tmp:
+            root = Path(tmp)
+            forge.write_json(root / "spsa-state.json", {
+                "run": "spsa-async",
+                "k": 1060,
+                "start_iteration": 1000,
+                "target_iteration": 1160,
+                "iterations": 10,
+                "iteration_tickets": 16,
+                "iteration_seconds_ema": 30.0,
+            })
+            summary = {
+                "run": "spsa-async",
+                "manifest": str(root / "manifest.json"),
+                "metadata": {"kind": "spsa"},
+                "manifest_payload": {
+                    "name": "spsa-async",
+                    "kind": "spsa",
+                    "spsa": {"iterations": 10, "start_iteration": 1000},
+                },
+                "active": [],
+            }
+
+            self.assertEqual(
+                "progress=iterations=3/10, eta=3m30s",
+                forge.summary_progress(summary),
+            )
+
     def test_rejects_wrong_shard_game_count(self) -> None:
         with tempfile.TemporaryDirectory(prefix="forge-spsa-") as tmp:
             manifest_path = self.make_manifest(Path(tmp))
@@ -295,7 +476,9 @@ class SpsaTemplateTests(unittest.TestCase):
             self.assertEqual([4, 2], manifest["spsa"]["shard_games"])
             self.assertEqual(3, manifest["spsa"]["iterations"])
             self.assertEqual(7, manifest["spsa"]["start_iteration"])
-            self.assertEqual(10, manifest["spsa"]["target_iteration"])
+            self.assertEqual("async", manifest["spsa"]["mode"])
+            self.assertEqual(2, manifest["spsa"]["iteration_tickets"])
+            self.assertEqual(13, manifest["spsa"]["target_iteration"])
             self.assertIn("spsa-worker", manifest["tasks"][0]["command"])
             self.assertIn("$FORGE_COORDINATOR", manifest["tasks"][0]["command"])
             self.assertEqual("3", manifest["tasks"][0]["progress"]["total"])
@@ -407,14 +590,13 @@ class SpsaTemplateTests(unittest.TestCase):
                 result.stdout + result.stderr + "\n" + logs,
             )
             final_state = json.loads(state.read_text())
-            self.assertEqual(7, final_state["k"])
+            self.assertEqual(9, final_state["k"])
             self.assertEqual(5, final_state["start_iteration"])
-            self.assertEqual(7, final_state["target_iteration"])
+            self.assertEqual(9, final_state["target_iteration"])
             self.assertEqual(["alpha"], final_state["names"])
             self.assertTrue((run / "summary.json").is_file())
-            self.assertEqual(3, len((run / "spsa.csv").read_text().splitlines()))
-            self.assertIn("SPSA iteration 1/2 total=6", logs)
-            self.assertIn("SPSA iteration 2/2 total=7", logs)
+            self.assertEqual(5, len((run / "spsa.csv").read_text().splitlines()))
+            self.assertEqual(2, logs.count("SPSA complete 2/2 total=9"))
 
     def test_spsa_cancel_is_retryable_failure(self) -> None:
         with tempfile.TemporaryDirectory(prefix="forge-spsa-cancel-") as tmp:

@@ -336,7 +336,9 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
         description=(
             "Run the built-in adaptive SPSA template. Forge keeps one long-lived "
-            "task per match shard and synchronizes theta updates between iterations."
+            "task per match shard; each shard repeatedly takes a perturbation from the "
+            "coordinator and its result updates theta as soon as it arrives, so no host "
+            "waits for another."
         ),
     )
     spsa.add_argument("template_args", nargs=argparse.REMAINDER, help="Run options and SPSA arguments.")
