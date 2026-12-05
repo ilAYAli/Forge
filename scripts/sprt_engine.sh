@@ -150,36 +150,18 @@ BOOK=$(readlink -f "$BOOK")
 RUN="sprt-$(basename "$CANDIDATE")-vs-$(basename "$REFERENCE")-$(date +%Y%m%d-%H%M%S)"
 timeout 30 git -C "$ENYO" fetch -q origin 2>/dev/null || true
 CANDIDATE_NAME=$(basename "$CANDIDATE")
-REFERENCE_NAME=$(basename "$REFERENCE")
-CANDIDATE_NET_NAME=$(basename "$CANDIDATE_NET")
-REFERENCE_NET_NAME=$(basename "$REFERENCE_NET")
-if [[ "$CANDIDATE_NAME" == stockfish* ]]; then
-    CANDIDATE_NET_NAME="built-in"
-fi
-if [[ "$REFERENCE_NAME" == stockfish* ]]; then
-    REFERENCE_NET_NAME="built-in"
-fi
 FORGE_LIMITS=()
-CANDIDATE_LIMIT=
-REFERENCE_LIMIT=
 if [[ -n "$NODES" ]]; then
     FORGE_LIMITS=(--nodes "$NODES")
-    CANDIDATE_LIMIT=", $NODES nodes"
-    REFERENCE_LIMIT=", $NODES nodes"
 else
     FORGE_LIMITS=(--tc "$TC")
     [[ -n "$CANDIDATE_TC" ]] && FORGE_LIMITS+=(--candidate-tc "$CANDIDATE_TC")
     [[ -n "$REFERENCE_TC" ]] && FORGE_LIMITS+=(--reference-tc "$REFERENCE_TC")
-    if [[ -n "$CANDIDATE_TC$REFERENCE_TC" ]]; then
-        CANDIDATE_LIMIT=", ${CANDIDATE_TC:-$TC}"
-        REFERENCE_LIMIT=", ${REFERENCE_TC:-$TC}"
-    fi
 fi
-COMMENT="[$CANDIDATE_NAME|$CANDIDATE_NET_NAME${CANDIDATE_LIMIT//, /|}] vs [$REFERENCE_NAME|$REFERENCE_NET_NAME${REFERENCE_LIMIT//, /|}]"
-# What the candidate changes, from its commit subject.
+# What the candidate changes, from its commit subject; Forge generates the header.
+COMMENT=
 if [[ "$CANDIDATE_NAME" == enyo_* ]]; then
-    SUBJECT=$(git -C "$ENYO" log -1 --format=%s "${CANDIDATE_NAME#enyo_}" 2>/dev/null || true)
-    [[ -n "$SUBJECT" ]] && COMMENT+=" $SUBJECT"
+    COMMENT=$(git -C "$ENYO" log -1 --format=%s "${CANDIDATE_NAME#enyo_}" 2>/dev/null || true)
 fi
 printf '%s\n' \
     "--candidate $(tilde "$CANDIDATE")" \
@@ -191,7 +173,6 @@ printf '%s\n' \
     "--alpha $ALPHA" \
     "--beta $BETA" \
     "${FORGE_LIMITS[*]}"
-echo "$COMMENT"
 
 set +x
 forge sprt \

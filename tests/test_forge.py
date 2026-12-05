@@ -4567,6 +4567,30 @@ console.log(JSON.stringify(orderDashboardRuns([
             "--games", "256",
         ], template_args)
 
+    def test_sprt_comment_follows_the_default_or_overridden_header(self) -> None:
+        def comment(*extra: str) -> str:
+            stdout = io.StringIO()
+            with (
+                contextlib.redirect_stdout(stdout),
+                mock.patch("forge_lib.chunking.selfplay_cached_throughput", return_value=None),
+            ):
+                rc = forge.cmd_template_run(argparse.Namespace(
+                    template="sprt",
+                    template_args=[
+                        "--dry-run", "--workers", "pwa-mbp:4",
+                        "--candidate", "~/assets/engines/enyo_9696dac", "--games", "256", *extra,
+                    ],
+                ))
+            self.assertEqual(0, rc)
+            return json.loads(stdout.getvalue())["comment"]
+
+        header = comment()
+        self.assertTrue(header.startswith("[enyo_9696dac|"), header)
+        self.assertEqual(f"{header} unrolled loops", comment("--comment", "unrolled loops"))
+        self.assertEqual("custom", comment("--header", "custom"))
+        self.assertEqual("custom unrolled loops", comment("--header", "custom", "--comment", "unrolled loops"))
+        self.assertEqual(header, comment("--comment", ""))
+
     def test_sprt_command_auto_sizes_shards_to_worker_multiple(self) -> None:
         stdout = io.StringIO()
         with (
@@ -4586,7 +4610,8 @@ console.log(JSON.stringify(orderDashboardRuns([
         manifest = json.loads(stdout.getvalue())
 
         self.assertEqual(0, rc)
-        self.assertEqual("quick smoke", manifest["comment"])
+        self.assertTrue(manifest["comment"].startswith("[enyo_9696dac|"), manifest["comment"])
+        self.assertTrue(manifest["comment"].endswith(" quick smoke"), manifest["comment"])
         self.assertEqual(128, manifest["template"]["parameters"]["shards"])
         self.assertEqual(128, len(manifest["tasks"]))
         totals = [task["progress"]["total"] for task in manifest["tasks"]]
@@ -4764,6 +4789,45 @@ console.log(JSON.stringify(orderDashboardRuns([
             self.assertEqual(0, rc)
             self.assertEqual("~/scripts/hook.sh", captured["args"].task_complete_command)
             self.assertTrue(captured["args"].task_complete_sync)
+
+    def test_run_template_deploys_the_combined_header_and_comment(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.write_test_template(root)
+            config = root / "config.yml"
+            config.write_text(
+                f'coordinator_host: "coordinator-a"\n'
+                f"template_dirs:\n"
+                f"  - \"{root / 'templates'}\"\n",
+                encoding="utf-8",
+            )
+            workers = root / "workers.json"
+            forge.write_json(workers, {
+                "schema": "forge.workers.v1",
+                "workers": [{"host": "worker-a", "slots": 2}],
+            })
+
+            def deployed_comment(*extra: str) -> str | None:
+                captured = {}
+
+                def fake_run_job(args):
+                    captured["args"] = args
+                    return 0
+
+                with (
+                    mock.patch.dict(os.environ, {"FORGE_CONFIG": str(config), "FORGE_NOTIFY_COMMAND": ""}, clear=False),
+                    mock.patch("forge_lib.workers.cmd_run_job", side_effect=fake_run_job),
+                ):
+                    rc = forge.cmd_template_run(argparse.Namespace(
+                        template="demo",
+                        template_args=["--item", "/tmp/input.dat", "--total", "10", *extra],
+                    ))
+                self.assertEqual(0, rc)
+                return captured["args"].comment
+
+            self.assertEqual("custom note", deployed_comment("--header", "custom", "--comment", "note"))
+            self.assertEqual("custom", deployed_comment("--header", "custom"))
+            self.assertEqual("note", deployed_comment("--comment", "note"))
 
     def test_run_template_prefers_environment_over_default_workers_file(self) -> None:
         run_options = argparse.Namespace(workers=None)
