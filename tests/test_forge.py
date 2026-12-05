@@ -4567,30 +4567,6 @@ console.log(JSON.stringify(orderDashboardRuns([
             "--games", "256",
         ], template_args)
 
-    def test_sprt_subject_follows_the_generated_or_overridden_header(self) -> None:
-        def comment(*extra: str) -> str:
-            stdout = io.StringIO()
-            with (
-                contextlib.redirect_stdout(stdout),
-                mock.patch("forge_lib.chunking.selfplay_cached_throughput", return_value=None),
-            ):
-                rc = forge.cmd_template_run(argparse.Namespace(
-                    template="sprt",
-                    template_args=[
-                        "--dry-run", "--workers", "pwa-mbp:4",
-                        "--candidate", "~/assets/engines/enyo_9696dac", "--games", "256", *extra,
-                    ],
-                ))
-            self.assertEqual(0, rc)
-            return json.loads(stdout.getvalue())["comment"]
-
-        header = comment()
-        self.assertTrue(header.startswith("[enyo_9696dac|"), header)
-        self.assertEqual(f"{header} unrolled loops", comment("--subject", "unrolled loops"))
-        self.assertEqual("custom unrolled loops", comment("--header", "custom", "--subject", "unrolled loops"))
-        self.assertEqual("custom", comment("--comment", "custom"))
-        self.assertEqual(header, comment("--subject", ""))
-
     def test_sprt_command_auto_sizes_shards_to_worker_multiple(self) -> None:
         stdout = io.StringIO()
         with (

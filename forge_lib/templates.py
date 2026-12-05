@@ -921,8 +921,7 @@ def parse_run_options(raw_args: list[str]) -> tuple[argparse.Namespace, list[str
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--run")
     parser.add_argument("--extend")
-    parser.add_argument("--comment", "--header", dest="comment")
-    parser.add_argument("--subject")
+    parser.add_argument("--comment")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--replace", action="store_true")
     parser.add_argument("--retry-failed", action="store_true")
@@ -1900,9 +1899,7 @@ def cmd_template_run(args: argparse.Namespace) -> int:
         output = expand_path(str(finalizer.get("output") or ""))
         if output.exists() and not run_options.replace:
             raise SystemExit(f"{output}: exists; pass --replace to overwrite")
-    header = clean_manifest_text(run_options.comment, label="--comment") or manifest.get("comment")
-    subject = clean_manifest_text(run_options.subject, label="--subject")
-    comment = " ".join(part for part in (header, subject) if part)
+    comment = clean_manifest_text(run_options.comment, label="--comment")
     if comment:
         manifest["comment"] = comment
     if run_options.print_manifest or run_options.dry_run:

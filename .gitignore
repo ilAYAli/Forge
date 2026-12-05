@@ -12,3 +12,4 @@ claude.sh
 
 # Local agent instructions
 AGENTS.md
+*.manifest.cache.pkl
