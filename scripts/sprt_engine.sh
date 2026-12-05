@@ -175,11 +175,11 @@ else
         REFERENCE_LIMIT=", ${REFERENCE_TC:-$TC}"
     fi
 fi
-COMMENT="[$CANDIDATE_NAME|$CANDIDATE_NET_NAME${CANDIDATE_LIMIT//, /|}] vs [$REFERENCE_NAME|$REFERENCE_NET_NAME${REFERENCE_LIMIT//, /|}]"
+HEADER="[$CANDIDATE_NAME|$CANDIDATE_NET_NAME${CANDIDATE_LIMIT//, /|}] vs [$REFERENCE_NAME|$REFERENCE_NET_NAME${REFERENCE_LIMIT//, /|}]"
 # What the candidate changes, from its commit subject.
+COMMENT=
 if [[ "$CANDIDATE_NAME" == enyo_* ]]; then
-    SUBJECT=$(git -C "$ENYO" log -1 --format=%s "${CANDIDATE_NAME#enyo_}" 2>/dev/null || true)
-    [[ -n "$SUBJECT" ]] && COMMENT+=" $SUBJECT"
+    COMMENT=$(git -C "$ENYO" log -1 --format=%s "${CANDIDATE_NAME#enyo_}" 2>/dev/null || true)
 fi
 printf '%s\n' \
     "--candidate $(tilde "$CANDIDATE")" \
@@ -191,7 +191,7 @@ printf '%s\n' \
     "--alpha $ALPHA" \
     "--beta $BETA" \
     "${FORGE_LIMITS[*]}"
-echo "$COMMENT"
+echo "$HEADER${COMMENT:+ $COMMENT}"
 
 set +x
 forge sprt \
@@ -199,6 +199,7 @@ forge sprt \
     --wait \
     --alpha "$ALPHA" \
     --beta "$BETA" \
+    --header "$HEADER" \
     --comment "$COMMENT" \
     --book "$BOOK" \
     --candidate "$CANDIDATE" \
