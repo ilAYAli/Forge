@@ -464,15 +464,16 @@ def build_parser() -> argparse.ArgumentParser:
     report.add_argument("-v", "--verbose", action="store_true", help="Add a column with each result's run name.")
     report.add_argument(
         "--reference-net", "--reference", default=SPRT_DEFAULT_REFERENCE_NET,
-        help="Reference net basename regexp; shell '*' wildcards are also accepted.",
+        help="Reference net basename or wildcard pattern; '*' selects all nets. See --engine for lists.",
     )
     report.add_argument(
         "--candidate-net", default="*",
-        help="Candidate basename or wildcard/SQL LIKE pattern; '*' selects all candidates.",
+        help="Candidate net basename or wildcard pattern; '*' selects all nets.",
     )
     report.add_argument(
         "--engine", default=SPRT_DEFAULT_ENGINE_FILTER,
-        help="Engine basename or shell wildcard pattern; '*' selects all engines.",
+        help="Engine basename or shell wildcard pattern; '*' selects all engines. Every filter takes "
+        "comma-separated patterns, a leading '!' excluding one: 'enyo_*,!enyo_00d73ad'.",
     )
     report.add_argument(
         "--reference-engine", default=SPRT_DEFAULT_REFERENCE_ENGINE,
@@ -481,7 +482,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     report.add_argument(
         "--tc", default=SPRT_DEFAULT_TC_FILTER,
-        help="'timed' for clock games only, or a tc shell wildcard such as '10+0.1', 'nodes=25000' or '*'.",
+        help="'timed' for clock games only, or tc wildcard patterns such as '10+0.1,14+0.1', 'nodes=25000' or '*,!8+2'.",
     )
     report.add_argument(
         "--group-by", choices=("candidate", "net"), default="candidate",

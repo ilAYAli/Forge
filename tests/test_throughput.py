@@ -119,14 +119,33 @@ class UnassignedWorkerTests(unittest.TestCase):
                          [("pwa-llm", "max 50%"), ("pwa-mbp", "100%")])
 
 
-class ReferencePatternTests(unittest.TestCase):
-    def test_bare_wildcards_are_shell_patterns(self) -> None:
-        from forge_lib.reports import reference_pattern
+class FilterTests(unittest.TestCase):
+    def test_every_filter_is_a_whole_value_wildcard_list(self) -> None:
+        import sqlite3
+        from forge_lib.reports import filter_sql, parse_filter
 
-        for pattern, name, match in (("*", "reference.nn", True), ("*.nnue", "nn-1a298aa575a0.nnue", True),
-                                     ("*.nnue", "enyo-29.0.1.nn", False), ("nn-.*", "nn-1a298aa575a0.nnue", True)):
-            _text, compiled = reference_pattern(pattern)
-            self.assertEqual(bool(compiled.search(name)), match, (pattern, name))
+        db = sqlite3.connect(":memory:")
+
+        def selected(pattern: str, name: str | None, **kwargs) -> bool:
+            sql, params = filter_sql("v", parse_filter(pattern, **kwargs)[1], nulls=name is None)
+            return bool(db.execute(f"SELECT {sql} FROM (SELECT ? AS v)", [*params, name]).fetchone()[0])
+
+        for pattern, name, match in (
+            ("*", "reference.nn", True), ("*.nnue", "nn-1a298aa575a0.nnue", True),
+            ("*.nnue", "enyo-29.0.1.nn", False), ("nn-1a", "nn-1a298aa575a0.nnue", False),
+            ("nn-1a*", "nn-1a298aa575a0.nnue", True), ("NN-1A*", "nn-1a298aa575a0.nnue", True),
+            ("nn-.*", "nn-1a298aa575a0.nnue", False), ("enyo_b2e0968", "enyoXb2e0968", False),
+            ("enyo_b2e0968", "enyo_b2e0968", True), ("/x/y/enyo_b2e0968", "enyo_b2e0968", True),
+            ("10+0.1,14+0.1", "10+0.1", True), ("10+0.1,14+0.1", "14+0.1", True),
+            ("10+0.1,14+0.1", "8+2", False), ("10+0.1", "14.1+0.141", False),
+            ("*,!8+2", "8+2", False), ("*,!8+2", "10+0.1", True), ("!8+2", "10+0.1", True),
+            ("nn-*,!nn-0ee*", "nn-0ee0657fb25e.nnue", False), ("nn-*,!nn-0ee*", "nn-1a298aa575a0.nnue", True),
+            (" 10+0.1 , 14+0.1 ", "14+0.1", True), ("", "anything", True),
+        ):
+            self.assertEqual(selected(pattern, name), match, (pattern, name))
+        self.assertTrue(selected("*", None))
+        self.assertFalse(selected("10+0.1", None))
+        self.assertEqual("10+0.1,!8+2", parse_filter(" 10+0.1 , ! 8+2 ", basename=False)[0])
 
 
 if __name__ == "__main__":

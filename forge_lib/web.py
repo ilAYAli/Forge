@@ -2374,8 +2374,8 @@ _SPRT_REPORT_HTML = r"""<!DOCTYPE html>
       <label>candidate<input id="engine" value="__FORGE_SPRT_DEFAULT_ENGINE_FILTER__"></label>
       <label>candidate net<input id="candidate" value="*"></label>
       <label>reference<input id="reference-engine" value="__FORGE_SPRT_DEFAULT_REFERENCE_ENGINE__"></label>
-      <label>reference net regexp<input id="reference" placeholder="nn-*.nnue" value="__FORGE_SPRT_DEFAULT_REFERENCE_NET__"></label>
-      <label>tc<input id="tc" placeholder="timed, nodes=25000, *" value="__FORGE_SPRT_DEFAULT_TC__"></label>
+      <label>reference net<input id="reference" placeholder="nn-*.nnue" value="__FORGE_SPRT_DEFAULT_REFERENCE_NET__"></label>
+      <label>tc<input id="tc" placeholder="timed, 10+0.1,14+0.1, *,!8+2" value="__FORGE_SPRT_DEFAULT_TC__"></label>
       <label class="verbose" title="One row per net: its newest result, whichever engine played it"><input id="newest" type="checkbox">newest only</label>
     </form>
     <div class="table-wrap"><table><thead></thead><tbody></tbody></table></div>

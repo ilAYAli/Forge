@@ -248,7 +248,10 @@ forge report sprt score
 forge report sprt score --verbose                     # add each result's run name
 forge report sprt score --reference-engine '*'
 forge report sprt score --reference-net reference.nn --candidate-net 'enyo-*'
-# Reference net filters accept regexes or shell-style '*' wildcards.
+# Every filter matches the whole value, case-insensitively: '*' and '?' are wildcards,
+# commas list alternatives and a leading '!' excludes one.
+forge report sprt score --tc '10+0.1,14+0.1'
+forge report sprt score --tc '*,!8+2'
 forge report sprt score --reference-net 'nn-*.nnue' --engine '*'
 ```
 

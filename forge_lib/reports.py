@@ -1,10 +1,8 @@
 from __future__ import annotations
 
 import argparse
-import fnmatch
 import json
 import os
-import re
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -32,66 +30,52 @@ def sprt_report_db_path() -> Path:
     return Path(override).expanduser() if override else SPRT_DB_PATH
 
 
-def candidate_filter(value: str) -> tuple[str, str]:
-    """Return the displayed candidate filter and its SQL LIKE pattern."""
-    displayed = value.strip() or "*"
-    if "*" in displayed or "?" in displayed:
-        pattern = displayed.replace("*", "%").replace("?", "_")
-    elif "%" in displayed or "_" in displayed:
-        pattern = displayed
+def parse_filter(value: str, default: str = "*", basename: bool = True) -> tuple[str, list[tuple[bool, str]]]:
+    """Return the displayed filter and its (excluded, pattern) terms.
+
+    Every SPRT report filter reads the same way: comma-separated terms, a
+    leading ``!`` excluding a term, ``*`` for any run of characters and ``?``
+    for one, everything else literal and case-insensitive. A value is
+    selected when it matches some included term (any value, if there are none)
+    and no excluded one. ``basename`` reduces a term to its last path
+    component, as names are stored without directories.
+    """
+    terms: list[tuple[bool, str]] = []
+    for part in (value.strip() or default).split(","):
+        part = part.strip()
+        excluded = part.startswith("!")
+        part = part[1:].strip() if excluded else part
+        if basename:
+            part = Path(part).name
+        if part:
+            terms.append((excluded, part))
+    if not terms:
+        terms = [(False, default)]
+    return ",".join(("!" if excluded else "") + term for excluded, term in terms), terms
+
+
+def filter_sql(column: str, terms: list[tuple[bool, str]], *, nulls: bool = False) -> tuple[str, list[str]]:
+    """Return a SQL predicate selecting ``column`` by ``terms`` and its parameters.
+
+    A bare ``*`` selects every non-NULL value, or NULL too with ``nulls``.
+    """
+    def like(term: str) -> str:
+        escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        return escaped.replace("*", "%").replace("?", "_")
+
+    included = [term for excluded, term in terms if not excluded]
+    clauses: list[str] = []
+    params: list[str] = []
+    if not included or "*" in included:
+        clauses.append("1" if nulls else f"{column} IS NOT NULL")
     else:
-        pattern = displayed + "%"
-    return displayed, pattern
-
-
-def candidate_pattern(value: str) -> str:
-    """Return the SQL LIKE pattern for a candidate filter."""
-    return candidate_filter(value)[1]
-
-
-def engine_filter(value: str) -> tuple[str, str]:
-    """Return the displayed engine filter and its SQL LIKE pattern."""
-    displayed = Path(value.strip()).name if value.strip() else "*"
-    pattern = displayed.replace("*", "%").replace("?", "_")
-    return displayed, pattern
-
-
-def tc_filter(value: str) -> tuple[str, str]:
-    """Return the displayed time-control filter and its SQL LIKE pattern.
-
-    ``timed`` (the default) selects equal-clock games only; any other value
-    is a shell wildcard over the stored tc, so ``nodes=25000`` or ``nodes=*``
-    selects fixed-node games, ``* vs *`` time-odds matches and ``*``
-    everything.
-    """
-    displayed = value.strip() or SPRT_DEFAULT_TC_FILTER
-    return displayed, displayed.replace("*", "%").replace("?", "_")
-
-
-def reference_pattern(value: str) -> tuple[str, re.Pattern[str]]:
-    """Return a basename filter and its compiled regular expression.
-
-    Reference filters are regular expressions, with shell-style wildcards
-    accepted as a convenience (for example, ``nn-*.nnue``). Matching is
-    performed against the complete basename stored in the SPRT database.
-    """
-    value = value.strip()
-    pattern = Path(value).name if value else ".*"
-    try:
-        compiled = re.compile(pattern)
-    except re.error:
-        # Not a regular expression ('*', '*.nnue'): a shell wildcard, then.
-        compiled = re.compile(fnmatch.translate(pattern))
-    return pattern, compiled
-
-
-def _reference_net_matches(
-    compiled: re.Pattern[str], shell_pattern: str, value: Any,
-) -> int:
-    if value is None:
-        return 0
-    name = str(value)
-    return int(bool(compiled.search(name) or fnmatch.fnmatchcase(name, shell_pattern)))
+        clauses.append("(" + " OR ".join(f"{column} LIKE ? ESCAPE '\\'" for _ in included) + ")")
+        params.extend(like(term) for term in included)
+    for excluded, term in terms:
+        if excluded:
+            clauses.append(f"NOT COALESCE({column} LIKE ? ESCAPE '\\', 0)")
+            params.append(like(term))
+    return "(" + " AND ".join(clauses) + ")", params
 
 
 def sprt_score_report(
@@ -117,11 +101,11 @@ def sprt_score_report(
     if not path.is_file():
         raise FileNotFoundError(f"SPRT database not found: {path}")
 
-    reference_filter, reference_re = reference_pattern(reference_net)
-    candidate_filter_value, candidate_like = candidate_filter(candidate_net)
-    engine_filter_value, engine_like = engine_filter(engine)
-    reference_engine_value, reference_engine_like = engine_filter(reference_engine)
-    tc_value, tc_like = tc_filter(tc)
+    reference_filter, reference_terms = parse_filter(reference_net)
+    candidate_filter_value, candidate_terms = parse_filter(candidate_net)
+    engine_filter_value, engine_terms = parse_filter(engine)
+    reference_engine_value, reference_engine_terms = parse_filter(reference_engine)
+    tc_value, tc_terms = parse_filter(tc, SPRT_DEFAULT_TC_FILTER, basename=False)
 
     # Filters on the result itself, before a row is turned around.
     where: list[str] = []
@@ -142,11 +126,12 @@ def sprt_score_report(
                 "(tc IS NULL OR (tc NOT LIKE 'depth=%' AND tc NOT LIKE 'nodes=%' AND tc NOT LIKE '% vs %'))"
             )
         elif tc_value != "*":
-            where.append("tc LIKE ?")
-            params.append(tc_like)
-            if " vs " not in tc_value:
+            tc_sql, tc_params = filter_sql("tc", tc_terms, nulls=True)
+            where.append(tc_sql)
+            params.extend(tc_params)
+            if " vs " not in tc_value and "*" not in tc_value.split(","):
                 # "60+*" means games at 60+, not a time-odds match with one side at 60+.
-                where.append("tc NOT LIKE '% vs %'")
+                where.append("(tc IS NULL OR tc NOT LIKE '% vs %')")
     elif tc_value not in (SPRT_DEFAULT_TC_FILTER, "*"):
         where.append("0")
     # A configured candidate or an untrustworthy result says nothing about the
@@ -158,19 +143,27 @@ def sprt_score_report(
     result_predicate = " AND ".join(where) or "1"
 
     # Filters on the sides, after a row is seen from the candidate's side.
-    side_where = ["reference_net REGEXP ?", "candidate_net LIKE ?", "engine LIKE ?"]
-    side_params: list[Any] = [reference_filter, candidate_like, engine_like]
+    side_where: list[str] = []
+    side_params: list[Any] = []
+    for column, terms in (
+        ("reference_net", reference_terms), ("candidate_net", candidate_terms), ("engine", engine_terms),
+    ):
+        side_sql, side_sql_params = filter_sql(column, terms)
+        side_where.append(side_sql)
+        side_params.extend(side_sql_params)
     if reference_engine_value == SPRT_REFERENCE_ENGINE_SAME:
         # The same engine on both sides: the result compares the nets alone.
         side_where.append("reference_engine = engine")
-    elif reference_engine_value == "*":
-        # '*' also selects results recorded before the reference engine was.
-        side_where.append("(reference_engine LIKE ? OR reference_engine IS NULL)")
-        side_params.append(reference_engine_like)
     else:
-        side_where.append("reference_engine LIKE ?")
-        side_params.append(reference_engine_like)
+        # '*' also selects results recorded before the reference engine was.
+        side_sql, side_sql_params = filter_sql("reference_engine", reference_engine_terms, nulls=True)
+        side_where.append(side_sql)
+        side_params.extend(side_sql_params)
     side_predicate = " AND ".join(side_where)
+
+    # A result is turned around when only its candidate net is a reference net.
+    flip_reference_sql, flip_reference_params = filter_sql("reference_net", reference_terms)
+    flip_candidate_sql, flip_candidate_params = filter_sql("candidate_net", reference_terms)
 
     columns = ["rank", "elo", "ci", "candidate", "candidate_net", "reference", "reference_net", "tc", "games", "date"]
     if show_run:
@@ -185,7 +178,8 @@ def sprt_score_report(
         WITH result AS (
             SELECT id, date, run, games, {tc_column}, elo, {ci_column}, engine, reference_engine,
                    candidate_net, reference_net,
-                   (NOT REGEXP(?, reference_net) AND REGEXP(?, candidate_net)) AS flipped
+                   (NOT COALESCE({flip_reference_sql}, 0)
+                    AND COALESCE({flip_candidate_sql}, 0)) AS flipped
             FROM sprt
             WHERE {result_predicate}
         ), side AS (
@@ -212,14 +206,9 @@ def sprt_score_report(
         ORDER BY elo DESC
         LIMIT ?
     """
-    params = [reference_filter, reference_filter, *params, *side_params, limit]
+    params = [*flip_reference_params, *flip_candidate_params, *params, *side_params, limit]
 
     connection.row_factory = sqlite3.Row
-    connection.create_function(
-        "REGEXP",
-        2,
-        lambda pattern, value: _reference_net_matches(reference_re, str(pattern), value),
-    )
     try:
         rows = [dict(row) for row in connection.execute(query, params)]
     finally:

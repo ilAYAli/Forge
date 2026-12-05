@@ -45,6 +45,14 @@ CMD="set -e
 cd ~/code/chess/enyo
 git fetch --quiet
 git reset --hard "$HASH"
+engines_dir=\$HOME/assets/engines
+existing=\"\$engines_dir/enyo_\$(git rev-parse --short HEAD)\"
+if [ -x \"\$existing\" ]; then
+    echo \"==> \$existing exists, skipping build\"
+    ln -sfn \"\$existing\" \"\$engines_dir/$MODE\"
+    ls -l \"\$engines_dir/$MODE\"
+    exit 0
+fi
 if output=\$(./scripts/deploy.sh --$MODE 2>&1); then rc=0; else rc=\$?; fi
 printf '%s\\n' \"\$output\"
 if [ \"\$rc\" -ne 0 ]; then
@@ -54,7 +62,6 @@ if [ \"\$rc\" -ne 0 ]; then
     esac
 fi
 resolved_hash=\$(git rev-parse --short HEAD)
-engines_dir=\$HOME/assets/engines
 mkdir -p \"\$engines_dir\"
 tmp=\$(mktemp \"\$engines_dir/.enyo_\$resolved_hash.XXXXXX\")
 trap 'rm -f \"\$tmp\"' EXIT

@@ -236,7 +236,7 @@ class ForgeTests(unittest.TestCase):
             self.make_sprt_report_db(database)
 
             payload = forge.sprt_score_report(
-                reference_net="ref.nn", candidate_net="enyo-", min_games=1500, limit=20, db_path=database
+                reference_net="ref.nn", candidate_net="enyo-*", min_games=1500, limit=20, db_path=database
             )
 
             self.assertEqual(["enyo-a.nn", "enyo-b.nn"], [row["candidate_net"] for row in payload["rows"]])
@@ -362,7 +362,7 @@ class ForgeTests(unittest.TestCase):
             connection.close()
 
             payload = forge.sprt_score_report(
-                reference_net="ref.nn", candidate_net="enyo-", min_games=1500, limit=20, db_path=database
+                reference_net="ref.nn", candidate_net="enyo-*", min_games=1500, limit=20, db_path=database
             )
 
             self.assertEqual([10.0, 8.0], [row["elo"] for row in payload["rows"]])
@@ -404,7 +404,7 @@ class ForgeTests(unittest.TestCase):
                 ("direct", -47.5, "enyo_00d73ad", "enyo-28.0.0.nn", "enyo_00d73ad", "nn-1a298aa575a0.nnue"),
             ]
             self.assertEqual(same, rows(reference_engine="same"))
-            self.assertEqual(["flipped"], [row[0] for row in rows(reference_engine="same", candidate_net="enyo-28.1")])
+            self.assertEqual(["flipped"], [row[0] for row in rows(reference_engine="same", candidate_net="enyo-28.1*")])
             self.assertEqual(["gauge"], [row[0] for row in rows(reference_engine="stockfish")])
             connection = sqlite3.connect(database)
             connection.execute(
@@ -425,7 +425,7 @@ class ForgeTests(unittest.TestCase):
             # A filter both nets match leaves every row as recorded.
             self.assertIn(
                 ("flipped", 33.6, "enyo_8531c38", "nn-1a298aa575a0.nnue", "enyo_8531c38", "enyo-28.1.3.nn"),
-                rows(reference_engine="*", reference_net=".*"),
+                rows(reference_engine="*", reference_net="*"),
             )
 
     def test_sprt_score_report_filters_by_tc(self) -> None:
@@ -449,7 +449,7 @@ class ForgeTests(unittest.TestCase):
             connection.close()
 
             def report(**kwargs) -> dict:
-                return forge.sprt_score_report(reference_net=".*", min_games=0, db_path=database, **kwargs)
+                return forge.sprt_score_report(reference_net="*", min_games=0, db_path=database, **kwargs)
 
             self.assertEqual(["enyo-c.nn", "enyo-a.nn", "enyo-b.nn"],
                              [row["candidate_net"] for row in report()["rows"]])
@@ -474,8 +474,13 @@ class ForgeTests(unittest.TestCase):
             self.assertEqual("10+0.1", payload["filters"]["tc"])
             self.assertEqual("timed", report()["filters"]["tc"])
             self.assertEqual("timed", report(tc="")["filters"]["tc"])
+            # Lists select several tcs; '!' leaves one out.
+            self.assertEqual(["enyo-b.nn"], [row["candidate_net"] for row in report(tc="60+0.6,8+2")["rows"]])
+            self.assertEqual({"10+0.1", "60+0.6"}, {row["tc"] for row in report(tc="10+0.1,60+0.6")["rows"]})
+            self.assertNotIn("10+0.1", {row["tc"] for row in report(tc="*,!10+0.1")["rows"]})
+            self.assertIn("nodes=25000", {row["tc"] for row in report(tc="*,!10+0.1")["rows"]})
 
-    def test_sprt_score_report_accepts_reference_regex_and_shell_wildcards(self) -> None:
+    def test_sprt_score_report_filters_match_the_same_way(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             database = Path(tmp) / "sprt.db"
             self.make_sprt_report_db(database)
@@ -490,11 +495,11 @@ class ForgeTests(unittest.TestCase):
             connection.close()
 
             wildcard = forge.sprt_score_report(
-                reference_net="nn-*.nnue", candidate_net="enyo-", min_games=0,
+                reference_net="nn-*.nnue", candidate_net="enyo-*", min_games=0,
                 limit=20, db_path=database,
             )
-            regexp = forge.sprt_score_report(
-                reference_net=r"nn-1a298aa575a0\.nnue", candidate_net="enyo-", min_games=0,
+            exact = forge.sprt_score_report(
+                reference_net="nn-1a298aa575a0.nnue", candidate_net="enyo-*", min_games=0,
                 limit=20, db_path=database,
             )
             all_engines = forge.sprt_score_report(
@@ -510,7 +515,7 @@ class ForgeTests(unittest.TestCase):
                 ["enyo-c.nn", "enyo-a.nn", "enyo-b.nn"],
                 [row["candidate_net"] for row in wildcard["rows"]],
             )
-            self.assertEqual(["enyo-a.nn", "enyo-b.nn"], [row["candidate_net"] for row in regexp["rows"]])
+            self.assertEqual(["enyo-a.nn", "enyo-b.nn"], [row["candidate_net"] for row in exact["rows"]])
             self.assertEqual(wildcard["rows"], all_engines["rows"])
             self.assertEqual(wildcard["rows"], engine_glob["rows"])
             self.assertEqual("nn-*.nnue", wildcard["filters"]["reference_net"])
@@ -528,13 +533,13 @@ class ForgeTests(unittest.TestCase):
             connection.close()
 
             def candidates(**kwargs) -> list[str]:
-                payload = forge.sprt_score_report(reference_net=".*", min_games=0, limit=20, db_path=database, **kwargs)
+                payload = forge.sprt_score_report(reference_net="*", min_games=0, limit=20, db_path=database, **kwargs)
                 return [row["candidate_net"] for row in payload["rows"]]
 
             self.assertEqual(["enyo-a.nn"], candidates())
             self.assertEqual(["enyo-b.nn"], candidates(reference_engine="enyo_*"))
             self.assertEqual(["enyo-c.nn", "enyo-a.nn", "enyo-b.nn"], candidates(reference_engine="*"))
-            with_runs = forge.sprt_score_report(reference_net=".*", min_games=0, show_run=True, db_path=database)
+            with_runs = forge.sprt_score_report(reference_net="*", min_games=0, show_run=True, db_path=database)
             self.assertEqual("run", with_runs["columns"][-1])
             self.assertEqual("run-a-short", with_runs["rows"][0]["run"])
             # Gauges of different engines with the same net are separate candidates.
@@ -542,12 +547,12 @@ class ForgeTests(unittest.TestCase):
             connection.execute("UPDATE sprt SET engine = 'engine-b' WHERE id = 1")
             connection.commit()
             connection.close()
-            ranked = forge.sprt_score_report(reference_net=".*", min_games=0, db_path=database)
+            ranked = forge.sprt_score_report(reference_net="*", min_games=0, db_path=database)
             self.assertEqual([("enyo-a.nn", "engine-b"), ("enyo-a.nn", "engine-a")],
                              [(row["candidate_net"], row["candidate"]) for row in ranked["rows"]])
             self.assertEqual(["rank", "elo", "candidate", "candidate_net", "reference", "reference_net", "tc", "games", "date"],
                              ranked["columns"])
-            payload = forge.sprt_score_report(reference_net=".*", min_games=0, db_path=database)
+            payload = forge.sprt_score_report(reference_net="*", min_games=0, db_path=database)
             self.assertIn("reference", payload["columns"])
             self.assertEqual("stockfish", payload["rows"][0]["reference"])
             self.assertEqual("stockfish", payload["filters"]["reference_engine"])
@@ -561,12 +566,12 @@ class ForgeTests(unittest.TestCase):
             env = {"FORGE_SPRT_DB": str(database)}
 
             result = self.run_cli(
-                "report", "sprt", "score", "--reference-net", "ref.nn", "--candidate-net", "enyo-",
+                "report", "sprt", "score", "--reference-net", "ref.nn", "--candidate-net", "enyo-*",
                 "--min-games", "0", "--limit", "1", "--json", env=env,
             )
             with mock.patch.dict(os.environ, env, clear=False):
                 api = json.loads(web._api_sprt_score(
-                    "view=ranking&reference_net=ref.nn&candidate_net=enyo-&min_games=0&limit=1"
+                    "view=ranking&reference_net=ref.nn&candidate_net=enyo-*&min_games=0&limit=1"
                 ))
 
             self.assertEqual(0, result.returncode, result.stderr)
@@ -579,7 +584,7 @@ class ForgeTests(unittest.TestCase):
             self.assertIn('id="reference-engine" value="stockfish"', web._SPRT_REPORT_HTML)
             self.assertIn('id="candidate" value="*"', web._SPRT_REPORT_HTML)
             self.assertIn('id="engine" value="*"', web._SPRT_REPORT_HTML)
-            self.assertIn('id="tc" placeholder="timed, nodes=25000, *" value="timed"', web._SPRT_REPORT_HTML)
+            self.assertIn('id="tc" placeholder="timed, 10+0.1,14+0.1, *,!8+2" value="timed"', web._SPRT_REPORT_HTML)
             self.assertIn("tc:document.querySelector('#tc').value", web._SPRT_REPORT_HTML)
             self.assertIn("localStorage.setItem(FILTERS_KEY, p.toString())", web._SPRT_REPORT_HTML)
             self.assertIn('<a class="top-tab" href="/reports/sprt?view=nets">nets</a>', web._HTML)

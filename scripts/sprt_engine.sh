@@ -175,7 +175,12 @@ else
         REFERENCE_LIMIT=", ${REFERENCE_TC:-$TC}"
     fi
 fi
-COMMENT="sprt: [$CANDIDATE_NAME, $CANDIDATE_NET_NAME$CANDIDATE_LIMIT] vs [$REFERENCE_NAME, $REFERENCE_NET_NAME$REFERENCE_LIMIT]"
+COMMENT="[$CANDIDATE_NAME|$CANDIDATE_NET_NAME${CANDIDATE_LIMIT//, /|}] vs [$REFERENCE_NAME|$REFERENCE_NET_NAME${REFERENCE_LIMIT//, /|}]"
+# What the candidate changes, from its commit subject.
+if [[ "$CANDIDATE_NAME" == enyo_* ]]; then
+    SUBJECT=$(git -C "$ENYO" log -1 --format=%s "${CANDIDATE_NAME#enyo_}" 2>/dev/null || true)
+    [[ -n "$SUBJECT" ]] && COMMENT+=" $SUBJECT"
+fi
 printf '%s\n' \
     "--candidate $(tilde "$CANDIDATE")" \
     "--candidate-net $(tilde "$CANDIDATE_NET")" \
