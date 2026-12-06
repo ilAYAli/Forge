@@ -387,12 +387,32 @@ def speed_status_payloads(max_age_seconds: float = 86400.0) -> list[dict[str, An
             "error": state.get("error"),
             "graph": graph,
             "eta_epoch": run_eta(state, graph),
+            "commands": speed_commands(state),
             "report": format_report(state),
         })
     running = [payload for payload in payloads if payload["status"] not in FINISHED_RUN_STATES]
     if running or not payloads:
         return running
     return [max(payloads, key=lambda payload: float(payload.get("created_epoch") or 0))]
+
+
+def speed_commands(state: dict[str, Any]) -> list[dict[str, Any]]:
+    """The command that starts this run again, and the timing command each host runs."""
+    words = [
+        "forge", "speed", "--reference", str(state.get("reference")), "--candidate", str(state.get("candidate")),
+        "--hosts", ",".join(state.get("host_order") or []), "--nodes", str(state.get("nodes")),
+        "--runs", str(state.get("runs")), "--rounds", str(state.get("rounds")),
+    ]
+    if state.get("subject"):
+        words += ["--subject", str(state["subject"])]
+    timing = (
+        f"[taskset -c CORE] python3 {REMOTE_DIR}/{state.get('name')}/bench_avg.py "
+        f"{engine_path(str(state.get('reference')))} --nodes {state.get('nodes')} RUNS"
+    )
+    return [
+        {"label": "run", "command": shlex.join(words)},
+        {"label": "timing (per build, per round)", "command": timing},
+    ]
 
 
 def run_eta(state: dict[str, Any], graph: dict[str, Any]) -> float | None:

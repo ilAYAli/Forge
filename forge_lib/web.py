@@ -1916,6 +1916,8 @@ _HTML = r"""<!DOCTYPE html>
         sections.push(makeSection(rId, 'graphs', 'graphs', 'dim',
           `<div class="task-graphs">${speedGraphHtml({...sr.graph, series})}</div>`, running));
       }
+      const commandRows = renderCommands(sr.commands);
+      if (commandRows) sections.push(makeSection(rId, 'commands', 'commands', 'dim', commandRows, false));
       sections.push(makeSection(rId, 'hosts', `hosts: <b>${series.length}</b>`, running ? 'yel' : 'dim', hostRows, running));
       sections.push(makeSection(rId, 'report', 'report', 'dim',
         `<pre style="margin:4px 0 6px;white-space:pre-wrap;font-size:11px">${esc(sr.report || '')}</pre>`, false));
