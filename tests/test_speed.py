@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -324,6 +325,89 @@ class LaunchTests(RunMaker):
         self.assertEqual(speed.checked_state(run_dir)["status"], "starting")  # its pid lives
         (run_dir / speed.DRIVER_PID_NAME).unlink()
         self.assertEqual(speed.checked_state(run_dir)["status"], "failed")
+
+
+FAKE_ENGINE = """#!/bin/sh
+# Answers what forge speed asks: `bench` and a fixed-node search.
+if [ "$1" = bench ]; then
+  printf 'Total time (ms): 10\\nNodes searched: 4242\\nNodes/second: 1\\n'
+  exit 0
+fi
+cat >/dev/null
+"""
+
+FAKE_BENCH_AVG = """import sys
+seconds = 1.01 if sys.argv[1].endswith("ref") else 1.0
+for i in range(int(sys.argv[-1])):
+    print(f"run {i + 1:2d}: {seconds:8.6f} sec  {1.0:10.2f} Mnps")
+"""
+
+
+class WorkerRecordTests(TempRunsDir):
+    def test_speed_settings_come_from_workers_json(self) -> None:
+        path = Path(self.dir.name) / "workers.json"
+        path.write_text(json.dumps({"schema": "forge.workers.v1", "workers": [
+            {"host": "pwa-wrk", "speed_core": 2, "speed_load_max": 1.5}, {"host": "pwa-hak"},
+        ]}))
+        with mock.patch("forge_lib.workers.default_workers_path", return_value=path):
+            self.assertEqual(speed.worker_record("pwa-wrk")["speed_core"], 2)
+            self.assertEqual(speed.worker_record("pwa-wrk")["speed_load_max"], 1.5)
+            self.assertNotIn("speed_core", speed.worker_record("pwa-hak"))
+
+
+class SubprocessTests(unittest.TestCase):
+    def test_forge_speed_runs_end_to_end_through_forge_py(self) -> None:
+        """Start the run and its driver as forge.py processes, as on the coordinator.
+
+        Everything lives under a temporary $HOME, so the command line hands the
+        driver its run directory as ~/... (which once crashed it).
+        """
+        repo = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            for name in ("ref", "cand"):
+                engine = home / "engines" / name
+                engine.parent.mkdir(parents=True, exist_ok=True)
+                engine.write_text(FAKE_ENGINE)
+                engine.chmod(0o755)
+            bench = home / "bench_avg.py"
+            bench.write_text(FAKE_BENCH_AVG)
+            workers = home / ".config" / "forge" / "workers.json"
+            workers.parent.mkdir(parents=True)
+            workers.write_text(json.dumps({"schema": "forge.workers.v1", "workers": [
+                {"host": "localhost", "local": True, "speed_load_max": 1000},
+            ]}))
+            env = {key: value for key, value in os.environ.items() if not key.startswith("FORGE_")}
+            env.update({
+                "HOME": str(home), "FORGE_RUNS_DIR": str(home / "runs"),
+                "FORGE_CONFIG": str(workers.parent / "config.yml"),
+                "FORGE_DISABLE_COORDINATOR_DISPATCH": "1", "FORGE_COORDINATOR_RUNS": "",
+            })
+            started = subprocess.run(
+                [sys.executable, str(repo / "forge.py"), "speed", "--hosts", "localhost",
+                 "--reference", str(home / "engines" / "ref"), "--candidate", str(home / "engines" / "cand"),
+                 "--nodes", "1000", "--runs", "2", "--rounds", "2", "--bench-script", str(bench)],
+                env=env, capture_output=True, text=True, timeout=120,
+            )
+            self.assertEqual(started.returncode, 0, started.stdout + started.stderr)
+            [run_dir] = (home / "runs" / speed.SPEED_DIR_NAME).iterdir()
+            deadline = time.time() + 120
+            state = {}
+            while time.time() < deadline:
+                state = json.loads((run_dir / speed.STATE_NAME).read_text())
+                if state.get("status") in speed.FINISHED_RUN_STATES:
+                    break
+                if "Traceback" in (run_dir / speed.DRIVER_LOG_NAME).read_text():
+                    break  # the driver crashed
+                time.sleep(0.5)
+            log = (run_dir / speed.DRIVER_LOG_NAME).read_text()
+            self.assertEqual(state.get("status"), "done", log)
+            host = state["hosts"]["localhost"]
+            self.assertEqual(host["state"], "done", log)
+            self.assertEqual(len(host["rounds"]), 2)
+            self.assertAlmostEqual(host["rounds"][0]["gain"], 1.0, places=6)
+            self.assertEqual(state["verdict"]["verdict"], "pass")
+            self.assertEqual(json.loads((home / "runs" / "holds.json").read_text())["holds"].get("localhost", {}), {})
 
 
 if __name__ == "__main__":

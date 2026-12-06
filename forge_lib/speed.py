@@ -386,9 +386,16 @@ def worker_record(host: str) -> dict[str, Any]:
     from .workers import default_workers_path, worker_host, worker_records_from_payload
 
     path = default_workers_path()
-    for record in worker_records_from_payload(read_json(path), label=str(path), allow_empty=True):
+    payload = read_json(path)
+    for record in worker_records_from_payload(payload, label=str(path), allow_empty=True):
         if worker_host(record) == host:
-            return dict(record)
+            record = dict(record)
+            # The parsed record keeps only the keys Forge's workers know; take
+            # speed_core, speed_load_max and speed_runs_multiplier from the file.
+            for item in payload.get("workers") or []:
+                if isinstance(item, dict) and str(item.get("host") or "").strip() == host:
+                    record.update({key: value for key, value in item.items() if key.startswith("speed_")})
+            return record
     raise SystemExit(f"speed: {host} is not in {path}")
 
 
@@ -865,7 +872,8 @@ def drive(run_dir: Path) -> int:
 
 
 def cmd_speed_drive(args: argparse.Namespace) -> int:
-    return drive(Path(args.run_dir))
+    # The command line hands paths under $HOME over as ~/...; Path does not expand that.
+    return drive(expand_path(args.run_dir))
 
 
 def cancel_speed_run(name: str) -> int:
