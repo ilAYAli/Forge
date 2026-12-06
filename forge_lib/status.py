@@ -5214,8 +5214,11 @@ def status_summary(
             unit, total = config_progress
             progress_totals[unit] = progress_totals.get(unit, 0) + total
         if include_completed_progress and state in {"done", "fail", "pending"}:
-            # For pending tasks, skip the expensive multi-path scan if the log doesn't exist.
-            if state == "pending" and not task_log_path(manifest, task).exists():
+            # For pending tasks, skip the scan when no progress file exists; an
+            # output log can hold progress even without the task's own log.
+            if state == "pending" and not any(
+                path.exists() for path in task_progress_candidate_paths(manifest, task)
+            ):
                 progress_data = None
             else:
                 progress_data = task_log_progress_data(manifest, task)
