@@ -1865,7 +1865,7 @@ _HTML = r"""<!DOCTYPE html>
         + `</span></div></div>`;
     }
 
-    function renderSpeedRun(sr) {
+    function renderSpeedRun(sr, historyRun = false) {
       // Laid out like an SPRT run card: a header with timing, badge and result fields that opens
       // to sections (graph, hosts, report).
       const now = Date.now() / 1000;
@@ -1926,7 +1926,7 @@ _HTML = r"""<!DOCTYPE html>
       sections.push(makeSection(rId, 'hosts', `hosts: <b>${series.length}</b>`, running ? 'yel' : 'dim', hostRows, running));
       sections.push(makeSection(rId, 'report', 'report', 'dim',
         `<pre style="margin:4px 0 6px;white-space:pre-wrap;font-size:11px">${esc(sr.report || '')}</pre>`, false));
-      return `<div class="run ${state}${bodyOpen ? ' expanded' : ''}">
+      return `<div class="run ${state}${historyRun ? ' history-run' : ''}${bodyOpen ? ' expanded' : ''}">
         <div class="run-hdr" onclick="toggleRunHeader(event,'${rId}')">${hdr}</div>
         <div class="run-body${bodyOpen ? ' open' : ''}" id="${rId}"><div class="run-tree">${sections.join('')}</div></div>
       </div>`;
@@ -2329,9 +2329,12 @@ _HTML = r"""<!DOCTYPE html>
       const liveRuns = orderedRuns.filter(run => runDashboardGroup(run) === 1);
       const otherRuns = orderedRuns.filter(run => runDashboardGroup(run) === 2);
       const speedRuns = Array.isArray(statusData.speed_runs) ? statusData.speed_runs : [];
+      // A finished speed run belongs in the history, like a finished SPRT run; only live ones on top.
+      const speedLive = speedRuns.filter(sr => ['running', 'starting'].includes(String(sr.status || '')));
+      const speedDone = speedRuns.filter(sr => !speedLive.includes(sr));
       const parts = [
         ...queuedRuns.map(run => renderRun(run, false)),
-        ...speedRuns.map(renderSpeedRun),
+        ...speedLive.map(sr => renderSpeedRun(sr)),
         ...liveRuns.map(run => renderRun(run, false)),
       ];
       const collapsedFailures = Array.isArray(statusData.collapsed_failures)
@@ -2350,6 +2353,7 @@ _HTML = r"""<!DOCTYPE html>
       }
       if (showInactiveRuns && historyData.loaded) {
         parts.push(historyNavHtml('top'));
+        if (historyData.page === 0 || !historyData.page) parts.push(...speedDone.map(sr => renderSpeedRun(sr, true)));
         parts.push(...otherRuns.map(run => renderRun(run, true)));
         if (historyData.pages > 1) parts.push(historyNavHtml('bottom'));
       } else {
