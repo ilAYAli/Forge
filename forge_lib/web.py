@@ -1807,7 +1807,7 @@ _HTML = r"""<!DOCTYPE html>
     }
 
     function speedGraphHtml(graph) {
-      const series = (graph?.series || []).map((s, i) => ({...s, color: GRAPH_COLORS[i % GRAPH_COLORS.length]}));
+      const series = (graph?.series || []).map((s, i) => ({...s, color: s.color || GRAPH_COLORS[i % GRAPH_COLORS.length]}));
       const h = 110, w = GRAPH_W;
       const ys = series.flatMap(s => (s.points || []).map(p => Number(p.y))).filter(Number.isFinite);
       const lines = graph?.lines || [];
@@ -1861,6 +1861,7 @@ _HTML = r"""<!DOCTYPE html>
       if (!runs.length) return '';
       const shortName = sr => `${String(sr.reference || '').replace(/^enyo_/, '')}→${String(sr.candidate || '').replace(/^enyo_/, '')}`;
       const series = [];
+      const colors = new Map();  // run|host -> its line's color, so a row's hosts match the chart
       let xTotal = 1, lines = [], band = null;
       for (const sr of runs) {
         const graph = sr.graph || {};
@@ -1869,7 +1870,9 @@ _HTML = r"""<!DOCTYPE html>
         for (const s of graph.series || []) {
           if (!(s.points || []).length) continue;
           xTotal = Math.max(xTotal, ...s.points.map(p => Number(p.x) || 1));
-          series.push({...s, name: runs.length > 1 ? `${s.name} ${shortName(sr)}` : s.name});
+          const color = GRAPH_COLORS[series.length % GRAPH_COLORS.length];
+          colors.set(`${sr.name}|${s.name}`, color);
+          series.push({...s, color, name: runs.length > 1 ? `${s.name} ${shortName(sr)}` : s.name});
         }
       }
       const live = runs.some(sr => ['running', 'starting'].includes(String(sr.status || '')));
@@ -1878,7 +1881,11 @@ _HTML = r"""<!DOCTYPE html>
         const verdict = sr.verdict?.verdict;
         const color = verdict === 'pass' ? 'var(--grn)' : verdict === 'fail' ? 'var(--red)' : 'var(--yel)';
         const running = ['running', 'starting'].includes(status);
-        const hosts = (sr.graph?.series || []).map(s => `${esc(s.name)}: ${esc(s.label || '')}`).join(' · ');
+        const hosts = (sr.graph?.series || []).map(s => {
+          const color = colors.get(`${sr.name}|${s.name}`);
+          const dot = color ? `<span class="graph-legend-dot" style="display:inline-block;background:${color};margin-right:4px"></span>` : '';
+          return `${dot}${esc(s.name)}: ${esc(s.label || '')}`;
+        }).join(' · ');
         const started = (String(sr.name || '').match(/-\d{8}-(\d{2})(\d{2})\d{2}-/) || []).slice(1).join(':');
         return `<details class="group-row"><summary>${esc(started)} `
           + `<span class="badge ${running ? 'current' : status === 'done' ? 'done' : status === 'cancelled' ? 'stopped' : 'failed'}">${esc(status)}</span> `
