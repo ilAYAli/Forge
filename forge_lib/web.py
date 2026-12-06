@@ -1809,7 +1809,7 @@ _HTML = r"""<!DOCTYPE html>
 
     function speedGraphHtml(graph) {
       const series = (graph?.series || []).map((s, i) => ({...s, color: s.color || GRAPH_COLORS[i % GRAPH_COLORS.length]}));
-      const h = 110, w = GRAPH_W;
+      const h = 200, w = GRAPH_W;
       const ys = series.flatMap(s => (s.points || []).map(p => Number(p.y))).filter(Number.isFinite);
       const lines = graph?.lines || [];
       const band = Array.isArray(graph?.band) ? graph.band.map(Number) : null;
@@ -1822,6 +1822,10 @@ _HTML = r"""<!DOCTYPE html>
       const X = x => pad + (xTotal > 1 ? (Number(x) - 1) / (xTotal - 1) : 0) * (w - 2 * pad);
       const Y = y => h - ((Number(y) - yMin) / (yMax - yMin)) * h;
       const parts = [];
+      // Grid lines like the SPRT and SPSA graphs: top, middle of each half, bottom.
+      for (const v of [yMax, yMax / 2, yMin / 2, yMin]) {
+        parts.push(`<line class="graph-grid" x1="0" x2="${w}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}"></line>`);
+      }
       if (band && band.length === 2) {
         parts.push(`<rect class="graph-band" x="0" y="${Y(band[1])}" width="${w}" height="${Math.max(0, Y(band[0]) - Y(band[1]))}"></rect>`);
       }
@@ -1849,7 +1853,8 @@ _HTML = r"""<!DOCTYPE html>
         `<span class="graph-legend-item"><span class="graph-legend-dot" style="background:${s.color}"></span>`
         + `<span class="graph-legend-name">${esc(s.name)}</span>`
         + `<span class="graph-legend-value">${esc(s.label || '')}</span></span>`).join('');
-      return `<div class="graph-legend" style="margin-bottom:4px">${legend}</div>`
+      return `<div class="task-graph"><div class="graph-title"><span class="graph-title-main">${esc(graph?.title || 'speed gain, %')} · x: rounds</span></div>`
+        + `<div class="graph-legend" style="margin-bottom:4px">${legend}</div>`
         + `<div class="graph-row">`
         + `<span class="graph-axis" style="height:${h}px;position:relative;padding:0">${yTicks}</span>`
         + `<span class="graph-plot" style="height:${h + 22}px">`
@@ -1857,7 +1862,7 @@ _HTML = r"""<!DOCTYPE html>
         + parts.join('')
         + `</svg>`
         + `<span class="graph-x-axis" style="position:relative;display:block">${ticks}</span>`
-        + `</span></div>`;
+        + `</span></div></div>`;
     }
 
     function renderSpeedRun(sr) {
