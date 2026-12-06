@@ -550,7 +550,7 @@ class ForgeTests(unittest.TestCase):
             ranked = forge.sprt_score_report(reference_net="*", min_games=0, db_path=database)
             self.assertEqual([("enyo-a.nn", "engine-b"), ("enyo-a.nn", "engine-a")],
                              [(row["candidate_net"], row["candidate"]) for row in ranked["rows"]])
-            self.assertEqual(["rank", "elo", "candidate", "candidate_net", "reference", "reference_net", "tc", "games", "date"],
+            self.assertEqual(["rank", "elo", "ci", "candidate", "candidate_net", "reference", "reference_net", "tc", "games", "date"],
                              ranked["columns"])
             payload = forge.sprt_score_report(reference_net="*", min_games=0, db_path=database)
             self.assertIn("reference", payload["columns"])
