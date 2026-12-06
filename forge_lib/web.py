@@ -1808,7 +1808,7 @@ _HTML = r"""<!DOCTYPE html>
 
     function speedGraphHtml(graph) {
       const series = (graph?.series || []).map((s, i) => ({...s, color: GRAPH_COLORS[i % GRAPH_COLORS.length]}));
-      const h = 150, w = GRAPH_W;
+      const h = 110, w = GRAPH_W;
       const ys = series.flatMap(s => (s.points || []).map(p => Number(p.y))).filter(Number.isFinite);
       const lines = graph?.lines || [];
       const band = Array.isArray(graph?.band) ? graph.band.map(Number) : null;
@@ -1856,32 +1856,43 @@ _HTML = r"""<!DOCTYPE html>
         + `</span></div>`;
     }
 
-    function renderSpeedRun(sr) {
-      const status = String(sr.status || '');
-      const badge = status === 'running' || status === 'starting' ? 'current'
-        : status === 'done' ? 'done' : status === 'cancelled' ? 'stopped' : 'failed';
-      const verdict = sr.verdict?.verdict;
-      const verdictColor = verdict === 'pass' ? 'var(--grn)' : verdict === 'fail' ? 'var(--red)' : 'var(--yel)';
-      const verdictHtml = verdict
-        ? `<span style="color:${verdictColor};font-weight:700">${esc(verdict)}${badge === 'current' ? ' so far' : ''}</span> <span class="run-desc">${esc(sr.verdict?.detail || '')}</span>`
-        : '';
-      const rId = rbid('speed:' + String(sr.name || ''));
-      const open = resolveOpen(rId, badge === 'current');
-      return `<div class="run ${badge}${open ? ' expanded' : ''}">
-        <div class="run-hdr" onclick="toggleRunHeader(event,'${rId}')">
-          <div class="run-hdr-top">
-            <span class="arrow${open ? ' open' : ''}" onclick="event.stopPropagation();toggleId('${rId}')">&#9654;</span>
-            <span class="run-name">${esc(sr.name)}</span>
-            <span class="run-spacer"></span>
-            <span class="badge ${badge}">${esc(status)}</span>
-          </div>
-          <div class="run-meta"><span class="run-desc">speed: ${esc(sr.reference)} vs ${esc(sr.candidate)}${sr.subject ? ' — ' + esc(sr.subject) : ''}</span></div>
-          <div class="run-summary">${verdictHtml}</div>
-          <div class="task-graphs">${speedGraphHtml(sr.graph)}</div>
+    function renderSpeedRuns(runs) {
+      // All speed runs share one card and one chart: a line per host and run.
+      if (!runs.length) return '';
+      const shortName = sr => `${String(sr.reference || '').replace(/^enyo_/, '')}→${String(sr.candidate || '').replace(/^enyo_/, '')}`;
+      const series = [];
+      let xTotal = 1, lines = [], band = null;
+      for (const sr of runs) {
+        const graph = sr.graph || {};
+        lines = graph.lines || lines;
+        band = graph.band || band;
+        for (const s of graph.series || []) {
+          if (!(s.points || []).length) continue;
+          xTotal = Math.max(xTotal, ...s.points.map(p => Number(p.x) || 1));
+          series.push({...s, name: runs.length > 1 ? `${s.name} ${shortName(sr)}` : s.name});
+        }
+      }
+      const live = runs.some(sr => ['running', 'starting'].includes(String(sr.status || '')));
+      const rows = runs.map(sr => {
+        const status = String(sr.status || '');
+        const verdict = sr.verdict?.verdict;
+        const color = verdict === 'pass' ? 'var(--grn)' : verdict === 'fail' ? 'var(--red)' : 'var(--yel)';
+        const running = ['running', 'starting'].includes(status);
+        const hosts = (sr.graph?.series || []).map(s => `${esc(s.name)}: ${esc(s.label || '')}`).join(' · ');
+        return `<details class="group-row"><summary><code>${esc(sr.name)}</code> ${esc(shortName(sr))} `
+          + `<span class="badge ${running ? 'current' : status === 'done' ? 'done' : status === 'cancelled' ? 'stopped' : 'failed'}">${esc(status)}</span> `
+          + (verdict ? `<b style="color:${color}">${esc(verdict)}${running ? ' so far' : ''}</b> ` : '')
+          + `<span class="run-desc">${hosts}${sr.error ? ' — ' + esc(sr.error) : ''}</span></summary>`
+          + `<pre style="margin:4px 0 6px 12px;white-space:pre-wrap;font-size:11px">${esc(sr.report || '')}</pre></details>`;
+      }).join('');
+      const chart = series.length
+        ? `<div class="task-graphs">${speedGraphHtml({title: 'speed gain, %', x_total: xTotal, series, lines, band})}</div>` : '';
+      return `<div class="run ${live ? 'current' : 'done'} expanded">
+        <div class="run-hdr"><div class="run-hdr-top"><span class="run-name">speed</span><span class="run-spacer"></span>
+          <span class="badge ${live ? 'current' : 'done'}">${runs.length} run${runs.length === 1 ? '' : 's'}</span></div>
+          ${chart}
+          <div style="margin:4px 10px 6px">${rows}</div>
         </div>
-        <div class="run-body${open ? ' open' : ''}" id="${rId}"><div class="run-tree">
-          <pre style="margin:6px 10px;white-space:pre-wrap;font-size:11px">${esc(sr.report || '')}</pre>
-        </div></div>
       </div>`;
     }
 
@@ -2284,7 +2295,7 @@ _HTML = r"""<!DOCTYPE html>
       const speedRuns = Array.isArray(statusData.speed_runs) ? statusData.speed_runs : [];
       const parts = [
         ...queuedRuns.map(run => renderRun(run, false)),
-        ...speedRuns.map(renderSpeedRun),
+        renderSpeedRuns(speedRuns),
         ...liveRuns.map(run => renderRun(run, false)),
       ];
       const collapsedFailures = Array.isArray(statusData.collapsed_failures)
