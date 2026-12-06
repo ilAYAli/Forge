@@ -35,7 +35,7 @@ from .core import expand_path, read_json, runs_dir, script_path, write_json
 SPEED_DIR_NAME = "_speed"
 STATE_NAME = "speed.json"
 STATE_SCHEMA = "forge.speed.v1"
-DEFAULT_HOSTS = ("pwa-wrk", "pwa-hak", "pwa-mbp0", "pwa-llm")
+DEFAULT_HOSTS = ("pwa-wrk", "pwa-hak", "pwa-llm")
 DEFAULT_BENCH_SCRIPT = "~/code/chess/enyo/scripts/bench_avg.py"
 ENGINE_DIR = "~/assets/engines"
 REMOTE_DIR = "~/.cache/forge/speed"
