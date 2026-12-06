@@ -90,12 +90,43 @@ def process_alive(pid: Any) -> bool:
     return True
 
 
-def driver_alive(state: dict[str, Any]) -> bool:
+DRIVER_PID_NAME = "driver.pid"
+DRIVER_LOG_NAME = "driver.log"
+DRIVER_START_GRACE_SECONDS = 120.0
+
+
+def driver_alive(state: dict[str, Any], run_dir: Path | None = None) -> bool:
     """Whether the run's driver process still exists, as far as this host can tell."""
-    driver = state.get("driver") or {}
+    driver = dict(state.get("driver") or {})
+    if not driver.get("pid") and run_dir is not None:
+        # Written by forge speed as it starts the driver, before the driver writes its own state.
+        try:
+            driver = {"pid": int((run_dir / DRIVER_PID_NAME).read_text().split()[0]), "host": socket.gethostname()}
+        except (OSError, ValueError, IndexError):
+            pass
+    if not driver.get("pid"):
+        created = float(state.get("created_epoch") or 0)
+        return time.time() - created < DRIVER_START_GRACE_SECONDS
     if driver.get("host") and driver.get("host") != socket.gethostname():
         return True  # another machine's process; its lease covers a crash
     return process_alive(driver.get("pid"))
+
+
+def checked_state(run_dir: Path) -> dict[str, Any]:
+    """The run's state; an unfinished run whose driver is gone is marked failed (and saved so)."""
+    state = load_state(run_dir)
+    if state.get("status") in FINISHED_RUN_STATES or driver_alive(state, run_dir):
+        return state
+    state["status"] = "failed"
+    state["error"] = f"its driver exited; see {run_dir / DRIVER_LOG_NAME}"
+    state["finished_epoch"] = time.time()
+    for host in (state.get("hosts") or {}).values():
+        if host.get("state") not in FINISHED_HOST_STATES:
+            host["state"] = "error"
+            host["detail"] = "driver exited"
+    state["verdict"] = run_verdict(state.get("hosts") or {})
+    write_json(run_dir / STATE_NAME, state)
+    return state
 
 
 def is_speed_run(name: str) -> bool:
@@ -113,7 +144,7 @@ def speed_run_holding(name: str) -> bool:
         return True  # half-written; keep the hold, the lease ends it anyway
     if state.get("status") in FINISHED_RUN_STATES:
         return False
-    return driver_alive(state)
+    return driver_alive(state, speed_root() / name)
 
 
 def engine_path(name: str) -> str:
@@ -275,7 +306,7 @@ def format_report(state: dict[str, Any]) -> str:
         f"speed {state.get('name')}: {state.get('reference')} (ref) vs {state.get('candidate')} (cand)",
         f"  {state.get('nodes')} nodes, {state.get('runs')} runs x {state.get('rounds')} rounds"
         + (f", {state.get('subject')}" if state.get("subject") else ""),
-        f"  status: {state.get('status')}",
+        f"  status: {state.get('status')}" + (f" ({state['error']})" if state.get("error") else ""),
     ]
     hosts = state.get("hosts") or {}
     for name in state.get("host_order") or sorted(hosts):
@@ -311,7 +342,7 @@ def speed_status_payloads(max_age_seconds: float = 86400.0) -> list[dict[str, An
     now = time.time()
     for name in speed_run_names():
         try:
-            state = load_state(speed_root() / name)
+            state = checked_state(speed_root() / name)
         except (OSError, ValueError, SystemExit):
             continue
         finished = float(state.get("finished_epoch") or 0)
@@ -328,6 +359,7 @@ def speed_status_payloads(max_age_seconds: float = 86400.0) -> list[dict[str, An
             "created_epoch": state.get("created_epoch"),
             "finished_epoch": state.get("finished_epoch"),
             "verdict": state.get("verdict") or run_verdict(state.get("hosts") or {}),
+            "error": state.get("error"),
             "graph": speed_gain_graph(state),
             "report": format_report(state),
         })
@@ -395,6 +427,51 @@ def apply_hold(host: str) -> None:
         apply_hold_to_active_run(host, force=False, lease_seconds=600, label="speed", add_missing=True)
     except SystemExit:
         pass
+
+
+def check_host(shell: Callable[..., subprocess.CompletedProcess[str]], builds: list[str]) -> str:
+    """The host's platform (uname -s); HostFailed if it does not answer or lacks a build or python3."""
+    script = (
+        "for f in " + " ".join(remote_path(engine_path(build)) for build in builds) + "; do "
+        "[ -x \"$f\" ] || echo \"missing: $f\"; done; "
+        "command -v python3 >/dev/null || echo 'missing: python3'; "
+        "uname -s"
+    )
+    result = shell(script, timeout=120)
+    if result.returncode != 0:
+        raise HostFailed("error", (result.stderr or result.stdout or "not responding").strip()[:200])
+    lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    missing = [line.removeprefix("missing: ") for line in lines if line.startswith("missing: ")]
+    if missing:
+        raise HostFailed("error", "missing " + ", ".join(missing), failure="missing")
+    return lines[-1] if lines else ""
+
+
+def preflight(
+    hosts: list[str],
+    builds: list[str],
+    shell_for: Callable[[str], Callable[..., subprocess.CompletedProcess[str]]] | None = None,
+) -> None:
+    """Check every host before a run is created; SystemExit listing what is missing where."""
+    shell_for = shell_for or (lambda host: HostShell(worker_record(host)))
+    problems: dict[str, str] = {}
+
+    def check(host: str) -> None:
+        try:
+            check_host(shell_for(host), builds)
+        except HostFailed as exc:
+            problems[host] = exc.detail
+        except SystemExit as exc:
+            problems[host] = str(exc)
+
+    threads = [threading.Thread(target=check, args=(host,)) for host in hosts]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    if problems:
+        lines = [f"  {host}: {problems[host]}" for host in hosts if host in problems]
+        raise SystemExit("speed: not started; fix these first:\n" + "\n".join(lines))
 
 
 # --------------------------------------------------------------------------
@@ -541,21 +618,7 @@ class SpeedDriver:
         """Before anything is held: both engines exist, python runs, bench_avg.py is shipped."""
         shell = self.shell_for(host)
         record = self.host(host)
-        engines = [engine_path(self.state["reference"]), engine_path(self.state["candidate"])]
-        script = (
-            "for f in " + " ".join(remote_path(e) for e in engines) + "; do "
-            "[ -x \"$f\" ] || echo \"missing: $f\"; done; "
-            "command -v python3 >/dev/null || echo 'missing: python3'; "
-            "uname -s"
-        )
-        result = shell(script, timeout=120)
-        if result.returncode != 0:
-            raise HostFailed("error", (result.stderr or result.stdout or "not responding").strip()[:200])
-        lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
-        missing = [line.removeprefix("missing: ") for line in lines if line.startswith("missing: ")]
-        if missing:
-            raise HostFailed("error", "missing " + ", ".join(missing), failure="missing")
-        platform = lines[-1] if lines else ""
+        platform = check_host(shell, [self.state["reference"], self.state["candidate"]])
         core = record.get("core")
         pinned = core if platform == "Linux" and core is not None else None
         multiplier = int(record.get("runs_multiplier") or (MACOS_RUNS_MULTIPLIER if platform == "Darwin" else 1))
@@ -759,28 +822,30 @@ def cmd_speed(args: argparse.Namespace) -> int:
     if args.show is not None or args.cancel is not None or args.list:
         if args.list:
             for name in speed_run_names():
-                state = load_state(speed_root() / name)
+                state = checked_state(speed_root() / name)
                 verdict = (state.get("verdict") or {}).get("verdict") or ""
                 print(f"{name}  {state.get('status')}  {verdict}")
             return 0
         if args.cancel is not None:
             return cancel_speed_run(args.cancel or latest_run_name())
         name = args.show or latest_run_name()
-        print(format_report(load_state(speed_run_dir(name))))
+        print(format_report(checked_state(speed_run_dir(name))))
         return 0
     if not args.reference or not args.candidate:
         raise SystemExit("speed: give --reference and --candidate")
+    hosts = [host.strip() for host in str(args.hosts).split(",") if host.strip()]
+    preflight(hosts, [args.reference, args.candidate])
     run_dir = create_speed_run(args)
     name = run_dir.name
     if args.foreground:
         return drive(run_dir)
-    log = run_dir / "driver.log"
-    with log.open("ab") as handle:
-        subprocess.Popen(
+    with (run_dir / DRIVER_LOG_NAME).open("ab") as handle:
+        process = subprocess.Popen(
             [sys.executable, str(script_path()), "speed-drive", str(run_dir)],
             stdin=subprocess.DEVNULL, stdout=handle, stderr=subprocess.STDOUT, start_new_session=True,
         )
-    print(f"speed: started {name} on {', '.join(args.hosts.split(','))}")
+    (run_dir / DRIVER_PID_NAME).write_text(f"{process.pid}\n")
+    print(f"speed: started {name} on {', '.join(hosts)}")
     print(f"speed: follow with forge status or the web UI; report: forge speed --show {name}")
     return 0
 

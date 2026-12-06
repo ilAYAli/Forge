@@ -147,7 +147,7 @@ class FakeHost:
         return subprocess.CompletedProcess(["sh"], 0, stdout=out, stderr="")
 
 
-class DriverTests(TempRunsDir):
+class RunMaker(TempRunsDir):
     def make_run(self, hosts: list[str], **extra: object) -> Path:
         script = Path(self.dir.name) / "bench_avg.py"
         script.write_text("print('bench')\n")
@@ -160,6 +160,8 @@ class DriverTests(TempRunsDir):
         with mock.patch.object(speed, "worker_record", side_effect=lambda host: {"host": host, "speed_core": 5}):
             return speed.create_speed_run(args)
 
+
+class DriverTests(RunMaker):
     def driver(self, run_dir: Path, shells: dict[str, FakeHost], **kwargs: object) -> speed.SpeedDriver:
         defaults = dict(shell_for=lambda host: shells[host], busy_tasks=lambda host: 0, apply=lambda host: None,
                         sleep=lambda seconds: None, poll_seconds=0)
@@ -282,6 +284,46 @@ class DriverTests(TempRunsDir):
         self.assertTrue(host["rerun"])
         self.assertEqual(len(host["rounds"]), 4)
         self.assertTrue(speed.host_consistent(host))
+
+
+class LaunchTests(RunMaker):
+    def test_speed_drive_is_not_turned_into_forge_sh(self) -> None:
+        from forge_lib.cli import build_parser, expand_implicit_command
+
+        self.assertEqual(expand_implicit_command(["speed-drive", "x"]), ["speed-drive", "x"])
+        self.assertEqual(build_parser().parse_args(["speed-drive", "x"]).run_dir, "x")
+
+    def test_missing_builds_stop_forge_speed_before_a_run_exists(self) -> None:
+        shells = {"pwa-llm": FakeHost(), "pwa-wrk": FakeHost(missing=True)}
+        with self.assertRaises(SystemExit) as raised:
+            speed.preflight(["pwa-llm", "pwa-wrk"], ["ref_engine", "cand_engine"], shell_for=lambda h: shells[h])
+        self.assertIn("pwa-wrk: missing", str(raised.exception))
+        self.assertNotIn("pwa-llm", str(raised.exception))
+        self.assertEqual(speed.speed_run_names(), [])
+        speed.preflight(["pwa-llm"], ["ref_engine", "cand_engine"], shell_for=lambda h: shells[h])
+
+    def test_a_dead_driver_marks_the_run_failed(self) -> None:
+        run_dir = self.make_run(["pwa-llm"])
+        state = speed.load_state(run_dir)
+        state["status"] = "running"
+        state["driver"] = {"pid": 2**22 + 12345, "host": speed.socket.gethostname()}
+        speed.write_json(run_dir / speed.STATE_NAME, state)
+        [payload] = speed.speed_status_payloads()
+        self.assertEqual(payload["status"], "failed")
+        self.assertIn("driver.log", payload["error"])
+        self.assertEqual(speed.load_state(run_dir)["hosts"]["pwa-llm"]["state"], "error")
+        self.assertIn("driver exited", speed.format_report(speed.load_state(run_dir)))
+
+    def test_a_driver_that_never_started_is_noticed_after_the_grace(self) -> None:
+        run_dir = self.make_run(["pwa-llm"])
+        self.assertEqual(speed.checked_state(run_dir)["status"], "starting")
+        (run_dir / speed.DRIVER_PID_NAME).write_text(f"{os.getpid()}\n")
+        state = speed.load_state(run_dir)
+        state["created_epoch"] = 0
+        speed.write_json(run_dir / speed.STATE_NAME, state)
+        self.assertEqual(speed.checked_state(run_dir)["status"], "starting")  # its pid lives
+        (run_dir / speed.DRIVER_PID_NAME).unlink()
+        self.assertEqual(speed.checked_state(run_dir)["status"], "failed")
 
 
 if __name__ == "__main__":

@@ -93,6 +93,7 @@ RESERVED_COMMANDS = {
     "spsa-next",
     "spsa-submit",
     "spsa-worker",
+    "speed-drive",
     "web",
 }
 
