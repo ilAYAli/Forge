@@ -1839,7 +1839,7 @@ _HTML = r"""<!DOCTYPE html>
       const ticks = Array.from({length: xTotal}, (_, i) =>
         `<span style="position:absolute;left:${(X(i + 1) / w * 100).toFixed(2)}%;transform:translateX(-50%)">${i + 1}</span>`).join('');
       const yTicks = [yMax, 0, ...lines.filter(l => Number(l.y) !== 0).map(l => Number(l.y)), yMin]
-        .filter((v, i, all) => all.findIndex(o => Math.abs(o - v) < 0.05) === i)
+        .filter((v, i, all) => all.slice(0, i).every(o => Math.abs(Y(o) - Y(v)) >= 14))
         .map(v => `<span${v === 0 ? ' class="zero"' : ''} style="position:absolute;right:0;top:${(Y(v) / h * 100).toFixed(2)}%;transform:translateY(-50%)">${esc(fmtGraphNumber(Math.round(v * 100) / 100))}%</span>`).join('');
       const legend = series.map(s =>
         `<span class="graph-legend-item"><span class="graph-legend-dot" style="background:${s.color}"></span>`
@@ -1879,10 +1879,12 @@ _HTML = r"""<!DOCTYPE html>
         const color = verdict === 'pass' ? 'var(--grn)' : verdict === 'fail' ? 'var(--red)' : 'var(--yel)';
         const running = ['running', 'starting'].includes(status);
         const hosts = (sr.graph?.series || []).map(s => `${esc(s.name)}: ${esc(s.label || '')}`).join(' · ');
-        return `<details class="group-row"><summary><code>${esc(sr.name)}</code> ${esc(shortName(sr))} `
+        const started = (String(sr.name || '').match(/-\d{8}-(\d{2})(\d{2})\d{2}-/) || []).slice(1).join(':');
+        return `<details class="group-row"><summary>${esc(started)} `
           + `<span class="badge ${running ? 'current' : status === 'done' ? 'done' : status === 'cancelled' ? 'stopped' : 'failed'}">${esc(status)}</span> `
           + (verdict ? `<b style="color:${color}">${esc(verdict)}${running ? ' so far' : ''}</b> ` : '')
-          + `<span class="run-desc">${hosts}${sr.error ? ' — ' + esc(sr.error) : ''}</span></summary>`
+          + `<span class="run-desc">${hosts}</span></summary>`
+          + `<div style="margin:4px 0 0 12px"><code>${esc(sr.name)}</code> ${esc(shortName(sr))}${sr.error ? ' — ' + esc(sr.error) : ''}</div>`
           + `<pre style="margin:4px 0 6px 12px;white-space:pre-wrap;font-size:11px">${esc(sr.report || '')}</pre></details>`;
       }).join('');
       const chart = series.length
