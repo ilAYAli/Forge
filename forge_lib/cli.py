@@ -13,6 +13,7 @@ from .templates import *
 from .shell import *
 from .spsa import *
 from .reports import *
+from .speed import add_speed_parsers
 
 try:
     from .web import cmd_web
@@ -37,6 +38,7 @@ COMMON_COMMANDS = [
     "label",
     "sprt",
     "spsa",
+    "speed",
     "sync",
     "sh",
     "jobs",
@@ -381,6 +383,8 @@ def build_parser() -> argparse.ArgumentParser:
     spsa_worker.add_argument("--output", required=True)
     spsa_worker.add_argument("--uci", action="append", default=[])
     spsa_worker.set_defaults(func=cmd_spsa_worker)
+
+    add_speed_parsers(sub, ForgeHelpFormatter)
 
     shell = sub.add_parser(
         "sh",

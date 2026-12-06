@@ -1806,6 +1806,85 @@ _HTML = r"""<!DOCTYPE html>
         + `</div>`;
     }
 
+    function speedGraphHtml(graph) {
+      const series = (graph?.series || []).map((s, i) => ({...s, color: GRAPH_COLORS[i % GRAPH_COLORS.length]}));
+      const h = 150, w = GRAPH_W;
+      const ys = series.flatMap(s => (s.points || []).map(p => Number(p.y))).filter(Number.isFinite);
+      const lines = graph?.lines || [];
+      const band = Array.isArray(graph?.band) ? graph.band.map(Number) : null;
+      const yMax = Math.max(0.5, ...ys.map(y => y + 0.1));
+      const yMin = Math.min(-0.5, ...lines.map(l => Number(l.y) - 0.1), ...ys.map(y => y - 0.1));
+      const xTotal = Math.max(1, Number(graph?.x_total) || 1);
+      const X = x => ((Number(x) - 0.5) / xTotal) * w;
+      const Y = y => h - ((Number(y) - yMin) / (yMax - yMin)) * h;
+      const parts = [];
+      if (band && band.length === 2) {
+        parts.push(`<rect class="graph-band" x="0" y="${Y(band[1])}" width="${w}" height="${Math.max(0, Y(band[0]) - Y(band[1]))}"></rect>`);
+      }
+      for (const line of lines) {
+        const cls = line.style === 'dashed' ? 'graph-bound' : 'graph-grid';
+        const style = line.style === 'dashed' ? ' style="opacity:.75;stroke-width:1"' : ' style="stroke:#7389a7;opacity:.9"';
+        parts.push(`<line class="${cls}"${style} x1="0" x2="${w}" y1="${Y(line.y)}" y2="${Y(line.y)}"></line>`);
+      }
+      for (const s of series) {
+        const pts = (s.points || []).filter(p => Number.isFinite(Number(p.y)));
+        if (!pts.length) continue;
+        const faded = ['waiting', 'timing', 'pending'].includes(String(s.state || ''));
+        const opacity = faded ? ' opacity:.45;' : '';
+        const d = pts.map((p, i) => `${i ? 'L' : 'M'}${X(p.x).toFixed(1)} ${Y(p.y).toFixed(1)}`).join(' ');
+        if (pts.length > 1) parts.push(`<path class="graph-line" d="${d}" style="stroke:${s.color};${opacity}"></path>`);
+        const dots = pts.map(p => `M${X(p.x).toFixed(1)} ${Y(p.y).toFixed(1)} l0 0`).join(' ');
+        parts.push(`<path d="${dots}" style="stroke:${s.color};stroke-width:7;stroke-linecap:round;fill:none;vector-effect:non-scaling-stroke;${opacity}"><title>${esc(s.name)}</title></path>`);
+      }
+      const ticks = Array.from({length: xTotal}, (_, i) =>
+        `<span style="position:absolute;left:${(X(i + 1) / w * 100).toFixed(2)}%;transform:translateX(-50%)">${i + 1}</span>`).join('');
+      const yTicks = [yMax, 0, ...lines.filter(l => Number(l.y) !== 0).map(l => Number(l.y)), yMin]
+        .filter((v, i, all) => all.findIndex(o => Math.abs(o - v) < 0.05) === i)
+        .map(v => `<span${v === 0 ? ' class="zero"' : ''} style="position:absolute;right:0;top:${(Y(v) / h * 100).toFixed(2)}%;transform:translateY(-50%)">${esc(fmtGraphNumber(Math.round(v * 100) / 100))}%</span>`).join('');
+      const legend = series.map(s =>
+        `<span class="graph-legend-item"><span class="graph-legend-dot" style="background:${s.color}"></span>`
+        + `<span class="graph-legend-name">${esc(s.name)}</span>`
+        + `<span class="graph-legend-value">${esc(s.label || '')}</span></span>`).join('');
+      return `<div class="graph-legend" style="margin-bottom:4px">${legend}</div>`
+        + `<div class="graph-row">`
+        + `<span class="graph-axis" style="height:${h}px;position:relative;padding:0">${yTicks}</span>`
+        + `<span class="graph-plot" style="height:${h + 22}px">`
+        + `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" style="height:${h}px" aria-label="${attrEsc(graph?.title || 'speed gain, %')}">`
+        + parts.join('')
+        + `</svg>`
+        + `<span class="graph-x-axis" style="position:relative;display:block">${ticks}</span>`
+        + `</span></div>`;
+    }
+
+    function renderSpeedRun(sr) {
+      const status = String(sr.status || '');
+      const badge = status === 'running' || status === 'starting' ? 'current'
+        : status === 'done' ? 'done' : status === 'cancelled' ? 'stopped' : 'failed';
+      const verdict = sr.verdict?.verdict;
+      const verdictColor = verdict === 'pass' ? 'var(--grn)' : verdict === 'fail' ? 'var(--red)' : 'var(--yel)';
+      const verdictHtml = verdict
+        ? `<span style="color:${verdictColor};font-weight:700">${esc(verdict)}${badge === 'current' ? ' so far' : ''}</span> <span class="run-desc">${esc(sr.verdict?.detail || '')}</span>`
+        : '';
+      const rId = rbid('speed:' + String(sr.name || ''));
+      const open = resolveOpen(rId, badge === 'current');
+      return `<div class="run ${badge}${open ? ' expanded' : ''}">
+        <div class="run-hdr" onclick="toggleRunHeader(event,'${rId}')">
+          <div class="run-hdr-top">
+            <span class="arrow${open ? ' open' : ''}" onclick="event.stopPropagation();toggleId('${rId}')">&#9654;</span>
+            <span class="run-name">${esc(sr.name)}</span>
+            <span class="run-spacer"></span>
+            <span class="badge ${badge}">${esc(status)}</span>
+          </div>
+          <div class="run-meta"><span class="run-desc">speed: ${esc(sr.reference)} vs ${esc(sr.candidate)}${sr.subject ? ' — ' + esc(sr.subject) : ''}</span></div>
+          <div class="run-summary">${verdictHtml}</div>
+          <div class="task-graphs">${speedGraphHtml(sr.graph)}</div>
+        </div>
+        <div class="run-body${open ? ' open' : ''}" id="${rId}"><div class="run-tree">
+          <pre style="margin:6px 10px;white-space:pre-wrap;font-size:11px">${esc(sr.report || '')}</pre>
+        </div></div>
+      </div>`;
+    }
+
     function renderRunGraph(r) {
       const graph = graphCard(r.progress_graph, 'run trend', r);
       return graph ? `<div class="task-graphs">${graph}</div>` : '';
@@ -2202,8 +2281,10 @@ _HTML = r"""<!DOCTYPE html>
       const queuedRuns = orderedRuns.filter(run => runDashboardGroup(run) === 0);
       const liveRuns = orderedRuns.filter(run => runDashboardGroup(run) === 1);
       const otherRuns = orderedRuns.filter(run => runDashboardGroup(run) === 2);
+      const speedRuns = Array.isArray(statusData.speed_runs) ? statusData.speed_runs : [];
       const parts = [
         ...queuedRuns.map(run => renderRun(run, false)),
+        ...speedRuns.map(renderSpeedRun),
         ...liveRuns.map(run => renderRun(run, false)),
       ];
       const collapsedFailures = Array.isArray(statusData.collapsed_failures)

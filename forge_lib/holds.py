@@ -17,6 +17,8 @@ Run holds always have a lease, renewed while the run lives.
 
 from __future__ import annotations
 
+import fcntl
+import functools
 import re
 import socket
 import time
@@ -125,6 +127,26 @@ def lowest_hold(host: str, owned: dict[str, dict[str, Any]]) -> dict[str, Any] |
     return {**hold, "owner": owner}
 
 
+def _serialized(function: Callable[..., Any]) -> Callable[..., Any]:
+    """Run a read-modify-write of holds.json under a file lock.
+
+    A speed run renews its lease every minute while lichess or a person runs
+    worker set; without the lock one write could drop the other's hold.
+    """
+    @functools.wraps(function)
+    def locked(*args: Any, **kwargs: Any) -> Any:
+        path = holds_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path.with_name(path.name + ".lock"), "a") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            try:
+                return function(*args, **kwargs)
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+
+    return locked
+
+
 def _expired(hold: dict[str, Any], now: float) -> bool:
     until = hold.get("until_epoch")
     return until is not None and float(until) <= now
@@ -160,6 +182,7 @@ def host_hold_limit(host: str) -> str | None:
     return str(hold["limit"]) if hold else None
 
 
+@_serialized
 def set_hold(
     host: str, limit: str, *, reason: str | None, seconds: float | None, by: str | None = None,
     owner: str | None = None,
@@ -183,6 +206,7 @@ def set_hold(
     return {**hold, "owner": owner}
 
 
+@_serialized
 def renew_hold(host: str, owner: str, seconds: float) -> bool:
     """Extend ``owner``'s lease on ``host``; False if that hold is gone."""
     holds = _read()
@@ -194,6 +218,7 @@ def renew_hold(host: str, owner: str, seconds: float) -> bool:
     return True
 
 
+@_serialized
 def clear_hold(host: str, owner: str | None = None, *, include_runs: bool = False) -> dict[str, dict[str, Any]] | None:
     """Remove ``owner``'s hold on ``host``; return the removed holds by owner.
 
@@ -215,12 +240,17 @@ def clear_hold(host: str, owner: str | None = None, *, include_runs: bool = Fals
 
 
 def _run_finished(run_id: str) -> bool:
+    from .speed import is_speed_run, speed_run_holding
     from .status import run_dir_has_terminal_completion
+
+    if is_speed_run(run_id):
+        return not speed_run_holding(run_id)
 
     run_dir = runs_dir() / run_id
     return not run_dir.is_dir() or run_dir_has_terminal_completion(run_dir)
 
 
+@_serialized
 def expire_holds(now: float | None = None, run_finished: Callable[[str], bool] | None = None) -> list[str]:
     """Remove holds whose lease is up and runs' holds whose run is gone or done; return their hosts."""
     now = time.time() if now is None else now

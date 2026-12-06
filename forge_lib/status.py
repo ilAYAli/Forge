@@ -48,6 +48,24 @@ def print_holds() -> None:
         print("host limits:")
         for text in describe_holds(holds):
             print(f"  {text}")
+    for line in speed_run_lines():
+        print(line)
+
+def speed_run_lines() -> list[str]:
+    try:
+        from .speed import speed_status_lines
+
+        return speed_status_lines()
+    except Exception as exc:  # a broken speed run must not break forge status
+        return [f"speed: {exc}"]
+
+def speed_run_payloads() -> list[dict[str, Any]]:
+    try:
+        from .speed import speed_status_payloads
+
+        return speed_status_payloads()
+    except Exception:
+        return []
 
 def cmd_status(args: argparse.Namespace) -> int:
     color_enabled = status_color_enabled(args)
@@ -227,6 +245,12 @@ def run_status_on_coordinator(args: argparse.Namespace, coordinator_runs: str) -
         print("host limits:")
         for text in host_limits:
             print(f"  {text}")
+    speed_runs = payload.get("speed_runs") if isinstance(payload, dict) else None
+    for speed_run in speed_runs or []:
+        if isinstance(speed_run, dict) and speed_run.get("status") not in {"done", "failed", "cancelled"}:
+            print(f"speed {speed_run.get('name')}: {speed_run.get('reference')} vs {speed_run.get('candidate')}")
+            for series in (speed_run.get("graph") or {}).get("series") or []:
+                print(f"  {series.get('name')}: {series.get('label')}")
     rc = print_delegated_status_payload(args, payload, runs_label=coordinator_runs)
     if result.stderr:
         print(result.stderr, end="", file=sys.stderr)
@@ -2328,6 +2352,7 @@ def print_run_status(
             "collapsed_failures": [str(item["run"]) for item in collapsed_failures],
             "collapsed_failures_count": len(collapsed_failures),
             "host_limits": host_limit_texts(),
+            "speed_runs": speed_run_payloads(),
         }
         print(json.dumps(payload, sort_keys=True))
         return 0 if all(not run_failed(item) for item in filtered) else 1
