@@ -375,7 +375,7 @@ class SubprocessTests(unittest.TestCase):
             workers = home / ".config" / "forge" / "workers.json"
             workers.parent.mkdir(parents=True)
             workers.write_text(json.dumps({"schema": "forge.workers.v1", "workers": [
-                {"host": "localhost", "local": True, "speed_load_max": 1000},
+                {"host": "localhost", "local": True, "speed_load_max": None},
             ]}))
             env = {key: value for key, value in os.environ.items() if not key.startswith("FORGE_")}
             env.update({

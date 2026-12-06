@@ -42,7 +42,6 @@ REMOTE_DIR = "~/.cache/forge/speed"
 
 LEASE_SECONDS = 900.0
 POLL_SECONDS = 30.0
-DEFAULT_LOAD_MAX = 1.0
 MACOS_RUNS_MULTIPLIER = 2
 
 DEAD_BAND = 0.1        # a round within ±0.1% is compatible with either sign
@@ -350,6 +349,7 @@ def format_report(state: dict[str, Any]) -> str:
             lines.append(
                 f"    round {int(r['index']) + 1}{tag}: ref {r['ref']['mean']:.6f}/{r['ref']['median']:.6f}"
                 f"  cand {r['cand']['mean']:.6f}/{r['cand']['median']:.6f}  gain {float(r['gain']):+.2f}%"
+                + (f"  load {float(r['load']):.2f}" if r.get("load") is not None else "")
             )
     verdict = state.get("verdict") or run_verdict(hosts)
     if verdict.get("verdict"):
@@ -389,7 +389,10 @@ def speed_status_payloads(max_age_seconds: float = 86400.0) -> list[dict[str, An
             "eta_epoch": run_eta(state, graph),
             "report": format_report(state),
         })
-    return payloads
+    running = [payload for payload in payloads if payload["status"] not in FINISHED_RUN_STATES]
+    if running or not payloads:
+        return running
+    return [max(payloads, key=lambda payload: float(payload.get("created_epoch") or 0))]
 
 
 def run_eta(state: dict[str, Any], graph: dict[str, Any]) -> float | None:
@@ -622,9 +625,13 @@ class SpeedDriver:
             raise Cancelled()
 
     def wait_free(self, host: str, deadline: float) -> None:
-        """Wait until nobody else holds the host, its Forge tasks have drained and it is quiet; then hold it."""
+        """Wait until nobody else holds the host and its Forge tasks have drained; then hold it.
+
+        A load limit applies only if the host sets speed_load_max: an idle
+        many-core host can sit at load 1 and would otherwise wait forever.
+        """
         shell = self.shell_for(host)
-        load_max = float(self.host(host).get("load_max") or DEFAULT_LOAD_MAX)
+        load_max = self.host(host).get("load_max")
         while True:
             self.check_cancel()
             if self.now() > deadline:
@@ -643,8 +650,8 @@ class SpeedDriver:
                 if busy:
                     self.update(host, state="waiting", detail=f"waiting: {busy} Forge task(s) finishing")
                 else:
-                    load = self.load(shell)
-                    if load is not None and load >= load_max:
+                    load = self.load(shell) if load_max is not None else None
+                    if load is not None and load >= float(load_max):
                         self.update(host, state="waiting", detail=f"waiting: load {load:.2f}")
                     elif not self.foreign(host):
                         return
@@ -715,6 +722,7 @@ class SpeedDriver:
                 self.wait_free(host, deadline)
             self.update(host, state="timing", detail=f"timing: round {index + 1}", round_started_epoch=self.now())
             started = self.now()
+            load = self.load(self.shell_for(host))
             order = round_order(index)
             result = {side: self.time_engine(host, names[side]) for side in order}
             if self.foreign(host):
@@ -723,7 +731,7 @@ class SpeedDriver:
             entry = {
                 "index": index, "set": set_index, "order": list(order),
                 "ref": result["ref"], "cand": result["cand"], "gain": round_gain(result["ref"], result["cand"]),
-                "seconds": self.now() - started, "finished_epoch": self.now(),
+                "seconds": self.now() - started, "finished_epoch": self.now(), "load": load,
             }
             with self.lock:
                 self.host(host)["rounds"].append(entry)
