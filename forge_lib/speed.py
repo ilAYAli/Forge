@@ -264,10 +264,13 @@ def speed_gain_graph(state: dict[str, Any]) -> dict[str, Any]:
             if r.get("gain") is not None
         ]
         mean = host_mean_gain(host)
+        done, planned = host_progress(host, int(state.get("rounds") or 0))
         series.append({
             "name": name,
             "points": points,
             "state": host.get("state"),
+            "progress": [done, planned],
+            "eta_epoch": host_eta(host, int(state.get("rounds") or 0), time.time()),
             "label": host_label(name, host),
             "mean": None if mean is None else round(mean, 4),
             "elo": None if mean is None or name != ELO_HOST else round(estimated_elo(mean), 2),
@@ -282,6 +285,27 @@ def speed_gain_graph(state: dict[str, Any]) -> dict[str, Any]:
         "lines": [{"y": 0.0, "style": "solid"}, {"y": FAIL_BELOW, "style": "dashed"}],
         "band": [-DEAD_BAND, DEAD_BAND],
     }
+
+
+def host_progress(host: dict[str, Any], rounds: int) -> tuple[int, int]:
+    """Rounds timed and rounds planned (a re-run plans as many again)."""
+    done = len([r for r in host.get("rounds") or [] if r.get("gain") is not None])
+    planned = rounds * (2 if host.get("rerun") else 1)
+    return done, max(planned, done)
+
+
+def host_eta(host: dict[str, Any], rounds: int, now: float) -> float | None:
+    """When a host should be done: its remaining rounds at its mean round time; None while unknown."""
+    state = host.get("state") or "pending"
+    if state in FINISHED_HOST_STATES:
+        return now
+    timed = [r for r in host.get("rounds") or [] if r.get("seconds")]
+    if state != "timing" or not timed:
+        return None
+    done, planned = host_progress(host, rounds)
+    per_round = statistics.mean(float(r["seconds"]) for r in timed)
+    started = float(host.get("round_started_epoch") or now)
+    return max(now, started + per_round) + per_round * max(0, planned - done - 1)
 
 
 def host_label(name: str, host: dict[str, Any]) -> str:
@@ -350,6 +374,7 @@ def speed_status_payloads(max_age_seconds: float = 86400.0) -> list[dict[str, An
             continue
         if state.get("hidden"):
             continue
+        graph = speed_gain_graph(state)
         payloads.append({
             "name": name,
             "status": state.get("status"),
@@ -360,10 +385,21 @@ def speed_status_payloads(max_age_seconds: float = 86400.0) -> list[dict[str, An
             "finished_epoch": state.get("finished_epoch"),
             "verdict": state.get("verdict") or run_verdict(state.get("hosts") or {}),
             "error": state.get("error"),
-            "graph": speed_gain_graph(state),
+            "graph": graph,
+            "eta_epoch": run_eta(state, graph),
             "report": format_report(state),
         })
     return payloads
+
+
+def run_eta(state: dict[str, Any], graph: dict[str, Any]) -> float | None:
+    """The latest host ETA; None while any unfinished host has none (waiting for its turn)."""
+    if state.get("status") in FINISHED_RUN_STATES:
+        return None
+    etas = [series.get("eta_epoch") for series in graph.get("series") or []]
+    if not etas or any(eta is None for eta in etas):
+        return None
+    return max(float(eta) for eta in etas)
 
 
 def speed_status_lines() -> list[str]:
@@ -677,7 +713,8 @@ class SpeedDriver:
             self.check_cancel()
             if self.foreign(host):
                 self.wait_free(host, deadline)
-            self.update(host, state="timing", detail=f"timing: round {index + 1}")
+            self.update(host, state="timing", detail=f"timing: round {index + 1}", round_started_epoch=self.now())
+            started = self.now()
             order = round_order(index)
             result = {side: self.time_engine(host, names[side]) for side in order}
             if self.foreign(host):
@@ -686,6 +723,7 @@ class SpeedDriver:
             entry = {
                 "index": index, "set": set_index, "order": list(order),
                 "ref": result["ref"], "cand": result["cand"], "gain": round_gain(result["ref"], result["cand"]),
+                "seconds": self.now() - started, "finished_epoch": self.now(),
             }
             with self.lock:
                 self.host(host)["rounds"].append(entry)

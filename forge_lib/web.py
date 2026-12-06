@@ -1876,27 +1876,37 @@ _HTML = r"""<!DOCTYPE html>
         }
       }
       const live = runs.some(sr => ['running', 'starting'].includes(String(sr.status || '')));
+      const now = Date.now() / 1000;
       const rows = runs.map(sr => {
         const status = String(sr.status || '');
         const verdict = sr.verdict?.verdict;
         const color = verdict === 'pass' ? 'var(--grn)' : verdict === 'fail' ? 'var(--red)' : 'var(--yel)';
         const running = ['running', 'starting'].includes(status);
-        // The row starts with its lines' dots; a run with nothing timed has no line, so a hollow dot.
-        const runColors = (sr.graph?.series || []).map(s => colors.get(`${sr.name}|${s.name}`)).filter(Boolean);
-        const dots = runColors.length
-          ? runColors.map(color => `<span class="graph-legend-dot" style="display:inline-block;background:${color}"></span>`).join('')
-          : `<span class="graph-legend-dot" style="display:inline-block;border:1px solid var(--dim)" title="nothing timed"></span>`;
-        const hosts = (sr.graph?.series || []).map(s => {
-          const color = colors.get(`${sr.name}|${s.name}`);
-          return `<span${color ? ` style="color:${color}"` : ''}>${esc(s.name)}</span>: ${esc(s.label || '')}`;
-        }).join(' · ');
-        const started = (String(sr.name || '').match(/-\d{8}-(\d{2})(\d{2})\d{2}-/) || []).slice(1).join(':');
-        return `<details class="group-row"><summary><span style="display:inline-flex;gap:2px;margin-right:6px">${dots}</span>${esc(started)} `
+        const created = Number(sr.created_epoch) || 0;
+        const ended = Number(sr.finished_epoch) || now;
+        const d = new Date(created * 1000);
+        const clock = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+        const eta = Number(sr.eta_epoch);
+        const timing = [clock, fmtAge(Math.max(0, ended - created))];
+        if (running) timing.push(Number.isFinite(eta) && eta > 0 ? fmtRunEta(Math.max(0, eta - now)) : 'ETA: waiting for hosts');
+        const hostRows = (sr.graph?.series || []).map(s => {
+          const lineColor = colors.get(`${sr.name}|${s.name}`);
+          const dot = lineColor
+            ? `<span class="graph-legend-dot" style="display:inline-block;background:${lineColor}"></span>`
+            : `<span class="graph-legend-dot" style="display:inline-block;border:1px solid var(--dim)" title="nothing timed"></span>`;
+          const [done, planned] = Array.isArray(s.progress) ? s.progress : [0, 0];
+          const hostEta = Number(s.eta_epoch);
+          const etaText = running && ['timing', 'waiting', 'pending'].includes(String(s.state || '')) && Number.isFinite(hostEta) && hostEta > now
+            ? ` · ETA ${fmtEta(hostEta - now)}` : '';
+          return `<div style="margin-left:22px">${dot} <span${lineColor ? ` style="color:${lineColor}"` : ''}>${esc(s.name)}</span>`
+            + ` <span class="run-desc">${planned ? `${done}/${planned} rounds · ` : ''}${esc(s.label || '')}${etaText}</span></div>`;
+        }).join('');
+        return `<details class="group-row"${running ? ' open' : ''}><summary>${esc(timing.join(' · '))} `
           + `<span class="badge ${running ? 'current' : status === 'done' ? 'done' : status === 'cancelled' ? 'stopped' : 'failed'}">${esc(status)}</span> `
-          + (verdict ? `<b style="color:${color}">${esc(verdict)}${running ? ' so far' : ''}</b> ` : '')
-          + `<span class="run-desc">${hosts}</span></summary>`
-          + `<div style="margin:4px 0 0 12px"><code>${esc(sr.name)}</code> ${esc(shortName(sr))}${sr.error ? ' — ' + esc(sr.error) : ''}</div>`
-          + `<pre style="margin:4px 0 6px 12px;white-space:pre-wrap;font-size:11px">${esc(sr.report || '')}</pre></details>`;
+          + (verdict ? `<b style="color:${color}">${esc(verdict)}${running ? ' so far' : ''}</b>` : '')
+          + `</summary>${hostRows}`
+          + `<div style="margin:4px 0 0 22px"><code>${esc(sr.name)}</code> ${esc(shortName(sr))}${sr.error ? ' — ' + esc(sr.error) : ''}</div>`
+          + `<pre style="margin:4px 0 6px 22px;white-space:pre-wrap;font-size:11px">${esc(sr.report || '')}</pre></details>`;
       }).join('');
       const chart = series.length
         ? `<div class="task-graphs">${speedGraphHtml({title: 'speed gain, %', x_total: xTotal, series, lines, band})}</div>` : '';
