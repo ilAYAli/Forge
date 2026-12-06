@@ -11456,6 +11456,105 @@ console.log(JSON.stringify(orderDashboardRuns([
             self.assertEqual("aggregate_sprt_decision", skipped["skip_reason"])
             self.assertEqual("H1", skipped["decision"]["side"])
 
+    def _checkpoint_sprt_run(self, root: Path, elos: tuple[float, ...], *, reject_at: str = "2000,4000") -> tuple[Path, dict]:
+        run = root / "sprt-checkpoint"
+        state = run / "state"
+        logs = run / "logs"
+        state.mkdir(parents=True)
+        logs.mkdir()
+        tasks = [
+            {
+                "id": f"task_{index}",
+                "index": index,
+                "command": "true",
+                "outputs": [],
+                "progress": {"unit": "games", "total": 1000},
+            }
+            for index in range(len(elos) + 1)
+        ]
+        manifest = {
+            "schema": "forge.task.v1",
+            "name": "sprt-checkpoint",
+            "kind": "sprt",
+            "work_dir": str(run),
+            "state_dir": str(state),
+            "log_dir": str(logs),
+            "claim_dir": str(run / "claims"),
+            "template": {"name": "sprt", "parameters": {"games": 1000 * len(tasks), "reject_at": reject_at}},
+            "tasks": tasks,
+        }
+        forge.write_json(run / "manifest.json", manifest)
+        for index, elo in enumerate(elos):
+            task_id = f"task_{index}"
+            forge.write_json(state / f"{task_id}.done.json", {"task": task_id, "host": "worker"})
+            (logs / f"{task_id}.log").write_text(
+                f"[1000/1000] Elo {elo:.1f} +/-  8.0 | LLR -0.5/2.94 ( -17%) | LOS 10.0% | draw  50.0%\n",
+                encoding="utf-8",
+            )
+        return run, manifest
+
+    def test_wait_rejects_sprt_at_checkpoint_when_upper_bound_is_below_zero(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run, _manifest = self._checkpoint_sprt_run(Path(tmp), (-20.0, -20.0))
+            args = argparse.Namespace(
+                manifest=str(run / "manifest.json"),
+                profile=None,
+                lease_seconds=600,
+                interval_seconds=0.01,
+                timeout_seconds=1.0,
+                fail_on_fail=True,
+                notify_command=None,
+            )
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                rc = forge.cmd_wait(args)
+
+            self.assertEqual(0, rc)
+            self.assertIn("rejected at checkpoint 2000: elo -20.0 ±5.7 after 2000 games", stdout.getvalue())
+            summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
+            self.assertEqual("run_done", summary["event"])
+            reason = summary["sprt"]["stopping_reason"]
+            self.assertEqual("reject_checkpoint", reason["reason"])
+            self.assertEqual(2000, reason["checkpoint"])
+            self.assertIn("sprt=rejected_at_2000", summary["status_line"])
+            stop = json.loads((run / "state" / "stop.json").read_text(encoding="utf-8"))
+            self.assertEqual("aggregate_sprt_decision", stop["reason"])
+            self.assertEqual("H0", stop["decision"]["side"])
+            skipped = json.loads((run / "state" / "task_2.done.json").read_text(encoding="utf-8"))
+            self.assertTrue(skipped["soft_cancel"])
+            self.assertEqual("reject_checkpoint", skipped["decision"]["reason"])
+
+    def test_sprt_checkpoint_keeps_running_when_upper_bound_reaches_zero(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run, manifest = self._checkpoint_sprt_run(Path(tmp), (-4.0, -4.0))
+            summary = forge.status_summary(manifest, lease_seconds=600)
+            summary["metadata"] = forge.manifest_metadata(manifest)
+
+            self.assertIsNone(forge.sprt_checkpoint_decision(manifest, summary))
+            record = json.loads((run / "state" / "checkpoints.json").read_text(encoding="utf-8"))
+            self.assertEqual([2000], [item["games_at"] for item in record["checked"]])
+            self.assertFalse(record["checked"][0]["rejected"])
+            self.assertIsNone(forge.sprt_aggregate_decision(summary))
+
+            # A checkpoint is judged once: worse games after it do not reopen it.
+            (run / "logs" / "task_0.log").write_text(
+                "[1000/1000] Elo -30.0 +/-  8.0 | LLR -0.5/2.94 ( -17%) | LOS 1.0% | draw  50.0%\n",
+                encoding="utf-8",
+            )
+            summary = forge.status_summary(manifest, lease_seconds=600)
+            summary["metadata"] = forge.manifest_metadata(manifest)
+            self.assertIsNone(forge.sprt_checkpoint_decision(manifest, summary))
+            record = json.loads((run / "state" / "checkpoints.json").read_text(encoding="utf-8"))
+            self.assertEqual(1, len(record["checked"]))
+
+    def test_sprt_reject_at_is_validated_and_kept_off_the_sprt_command(self) -> None:
+        template = json.loads((ROOT / "templates" / "sprt.template.json").read_text(encoding="utf-8"))
+        values = {"reject_at": "2000,4000", "elo0": 0.0}
+        self.assertNotIn("reject", forge.sprt_shell_args(template, values))
+        self.assertEqual([2000, 4000], forge.parse_reject_at("4000, 2000"))
+        with self.assertRaises(SystemExit):
+            forge.parse_reject_at("2k")
+
     def test_wait_soft_cancels_task_that_becomes_pending_during_sprt_finalization(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

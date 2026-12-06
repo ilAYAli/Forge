@@ -178,6 +178,9 @@
     "restart": {
       "default": "on",
       "help": "SPRT restart mode"
+    },
+    "reject_at": {
+      "help": "Comma-separated game counts, for example 2000,4000. When the run first reaches each count, Forge stops it as rejected if elo + ci < 0, so the upper end of the error bar is below zero"
     }
   },
   "requirements": {
