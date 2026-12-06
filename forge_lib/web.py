@@ -109,6 +109,7 @@ _HTML = r"""<!DOCTYPE html>
     .run-start { width: 12ch; margin-left: 8px; }
     .run-completion { color: var(--yel); }
     .run-spacer { flex: 1; min-width: 0; }
+    .verdict-warn { color: var(--yel); font-weight: 600; }
     .badge { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 10px; flex-shrink: 0; }
     .badge.current { background: rgba(212,168,34,.15); color: var(--yel); }
     .badge.stopping { background: rgba(200,142,74,.16); color: var(--warn); }
@@ -1885,13 +1886,20 @@ _HTML = r"""<!DOCTYPE html>
       const series = (sr.graph?.series || []).map((s, i) => ({...s, color: GRAPH_COLORS[i % GRAPH_COLORS.length]}));
       const verdict = sr.verdict?.verdict;
       const fields = [];
-      if (verdict) fields.push(`verdict=${verdict}${running ? ' so far' : ''}`);
+      // Colored like SPRT's elo/llr: the verdict by outcome, each host's gain by sign.
+      const field = (key, value, cls) => `<span class="field">${esc(key)}=<span class="${cls}">${esc(value)}</span></span>`;
+      if (verdict) {
+        const cls = verdict === 'pass' ? 'elo-pos' : verdict === 'fail' ? 'elo-neg' : 'verdict-warn';
+        fields.push(field('verdict', `${verdict}${running ? ' so far' : ''}`, cls));
+      }
       for (const s of series) {
-        if (s.mean != null) fields.push(`${s.name}=${Number(s.mean) >= 0 ? '+' : ''}${Number(s.mean).toFixed(2)}%`);
+        if (s.mean == null) continue;
+        const gain = `${Number(s.mean) >= 0 ? '+' : ''}${Number(s.mean).toFixed(2)}%`;
+        fields.push(field(s.name, gain, Math.abs(Number(s.mean)) < 0.1 ? 'elo-neu' : eloClass(gain).trim()));
       }
       const done = series.reduce((n, s) => n + Number((s.progress || [0, 0])[0]), 0);
       const planned = series.reduce((n, s) => n + Number((s.progress || [0, 0])[1]), 0);
-      if (planned) fields.push(`rounds=${done}/${planned}`);
+      if (planned) fields.push(`<span class="field">rounds=${done}/${planned}</span>`);
       const desc = `speed: ${sr.reference} vs ${sr.candidate}${sr.subject ? ' — ' + sr.subject : ''}`;
       const hdr = `
         <div class="run-hdr-top">
@@ -1904,7 +1912,7 @@ _HTML = r"""<!DOCTYPE html>
           <span class="badge ${state}">${esc(stateLabel)}</span>
         </div>
         <div class="run-meta"><span class="run-desc">${esc(desc)}</span>${sr.error ? `<span class="run-comment">${esc(sr.error)}</span>` : ''}</div>
-        <div class="run-summary"><span class="run-fields">${fields.map(renderField).join(' &nbsp;')}</span></div>`;
+        <div class="run-summary"><span class="run-fields">${fields.join(' &nbsp;')}</span></div>`;
       const hostRows = series.map(s => {
         const [hd, hp] = Array.isArray(s.progress) ? s.progress : [0, 0];
         const hostEta = Number(s.eta_epoch);
