@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import datetime
 import re
 import threading
@@ -1812,8 +1813,9 @@ _HTML = r"""<!DOCTYPE html>
       const ys = series.flatMap(s => (s.points || []).map(p => Number(p.y))).filter(Number.isFinite);
       const lines = graph?.lines || [];
       const band = Array.isArray(graph?.band) ? graph.band.map(Number) : null;
-      const yMax = Math.max(0.5, ...ys.map(y => y + 0.1));
-      const yMin = Math.min(-0.5, ...lines.map(l => Number(l.y) - 0.1), ...ys.map(y => y - 0.1));
+      // A fixed -1%..+3% so points do not move as rounds come in; wider only if a value falls outside.
+      const yMax = Math.max(3, ...ys.map(y => y + 0.1));
+      const yMin = Math.min(-1, ...lines.map(l => Number(l.y) - 0.1), ...ys.map(y => y - 0.1));
       const xTotal = Math.max(1, Number(graph?.x_total) || 1);
       // Round 1 at the left edge, the last round at the right edge.
       const pad = 10;
@@ -2379,6 +2381,8 @@ _HTML = r"""<!DOCTYPE html>
       }
     }
 
+    const PAGE_VERSION = '__FORGE_PAGE_VERSION__';
+
     async function refresh() {
       if (refreshing) return;
       refreshing = true;
@@ -2394,6 +2398,10 @@ _HTML = r"""<!DOCTYPE html>
           run => run && !currentLiveRuns.has(run));
         if (finishedRunNames.length && showInactiveRuns) {
           await waitForHistoryRuns(finishedRunNames);
+        }
+        if (data.page_version && data.page_version !== PAGE_VERSION) {
+          location.reload();  // Forge was updated: load the new page, not just new data
+          return;
         }
         statusData = data;
         document.getElementById('err').style.display = 'none';
@@ -2441,7 +2449,9 @@ _HTML = r"""<!DOCTYPE html>
 </body>
 </html>"""
 
-_HTML_BYTES = _HTML.encode()
+# The page's own version: a tab whose page is older than the server's reloads itself.
+_PAGE_VERSION = hashlib.sha256(_HTML.encode()).hexdigest()[:12]
+_HTML_BYTES = _HTML.replace("__FORGE_PAGE_VERSION__", _PAGE_VERSION).encode()
 
 _SPRT_REPORT_HTML = r"""<!DOCTYPE html>
 <html lang="en">
@@ -3470,6 +3480,7 @@ def _api_status() -> bytes:
     if cached is None:
         return json.dumps(_empty_status_payload(loading=True, error=error)).encode()
     cached["refreshing"] = refreshing
+    cached["page_version"] = _PAGE_VERSION
     if error:
         cached["error"] = error
     return json.dumps(_compact_web_api_payload(cached), separators=(",", ":")).encode()
