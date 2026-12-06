@@ -46,9 +46,8 @@ class OwnHoldTests(unittest.TestCase):
 
     def test_foreign_hold_is_not_replaced(self) -> None:
         self.set("pwa-llm:0", "lichess")
-        out = self.set("pwa-llm:0", "nnue enyo-1 training", own=True)
-        self.assertEqual(self.reason("pwa-llm"), "lichess")
-        self.assertIn("left as it is", out)
+        self.set("pwa-llm:0", "nnue enyo-1 training", own=True)
+        self.assertEqual(set(holds.active_owned_holds()["pwa-llm"]), {"lichess", "nnue enyo-1 training"})
 
     def test_foreign_hold_is_not_cleared(self) -> None:
         self.set("pwa-llm:0", "lichess")

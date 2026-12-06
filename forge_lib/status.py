@@ -36,14 +36,14 @@ PROGRESS_GRAPH_SERIES_OPTION_KEYS = {
 
 
 def host_limit_texts() -> list[str]:
-    from .holds import active_holds, describe_holds
+    from .holds import active_owned_holds, describe_holds
 
-    return describe_holds(active_holds())
+    return describe_holds(active_owned_holds())
 
 def print_holds() -> None:
-    from .holds import active_holds, describe_holds
+    from .holds import active_owned_holds, describe_holds
 
-    holds = active_holds()
+    holds = active_owned_holds()
     if holds:
         print("host limits:")
         for text in describe_holds(holds):

@@ -4006,26 +4006,31 @@ def set_host_limit(args: argparse.Namespace) -> int:
 
     Stored as a hold on the coordinator; ``host:max`` (100%) clears it.
     """
-    from .holds import active_holds, clear_hold, describe_hold, parse_duration, set_hold
+    from .holds import active_holds, clear_hold, describe_hold, expire_holds, owner_for, parse_duration, set_hold
 
     host, _, utilization = parse_inline_worker_spec(str(args.worker))
     if utilization is None:
         raise SystemExit(f"{args.worker}: worker set requires a utilization (N%, a thread count, or max)")
-    if bool(getattr(args, "own", False)):
-        reason = getattr(args, "reason", None)
-        if not reason:
-            raise SystemExit("worker set --own needs --reason")
-        current = active_holds().get(host)
-        if current is not None and current.get("reason", "") != reason:
-            print(f"worker set: {host} is limited for '{current.get('reason', '')}'; left as it is", flush=True)
-            return 0
+    reason = getattr(args, "reason", None)
+    if bool(getattr(args, "own", False)) and not reason:
+        raise SystemExit("worker set --own needs --reason")
+    expire_holds()
     if utilization == DEFAULT_UTILIZATION:
-        cleared = clear_hold(host)
-        print(f"worker set: {host} full capacity" + ("" if cleared else " (no limit was set)"), flush=True)
+        # --reason R releases only R's hold; plain max releases all but runs'
+        # holds (--force: those too), as the lichess bot's restore expects.
+        if reason:
+            cleared = clear_hold(host, owner_for(reason))
+        else:
+            cleared = clear_hold(host, include_runs=bool(getattr(args, "force", False)))
+        remaining = active_holds().get(host)
+        if remaining is not None:
+            print(f"worker set: {describe_hold(host, remaining)} still applies", flush=True)
+        else:
+            print(f"worker set: {host} full capacity" + ("" if cleared else " (no limit was set)"), flush=True)
         return apply_hold_to_active_run(host, force=False, lease_seconds=args.lease_seconds,
                                         label="worker set", add_missing=True)
     seconds = parse_duration(args.duration) if getattr(args, "duration", None) else None
-    hold = set_hold(host, utilization, reason=getattr(args, "reason", None), seconds=seconds,
+    hold = set_hold(host, utilization, reason=reason, seconds=seconds,
                     by=getattr(args, "by", None))
     print(f"worker set: {describe_hold(host, hold)}", flush=True)
     return apply_hold_to_active_run(host, force=bool(getattr(args, "force", False)), lease_seconds=args.lease_seconds,

@@ -216,13 +216,17 @@ def add_worker_set_options(parser: argparse.ArgumentParser) -> None:
             "until changed; host:max clears the limit."
         ),
     )
-    parser.add_argument("--reason", help="Without a run: why the host is limited (shown in forge status).")
+    parser.add_argument(
+        "--reason",
+        help="Without a run: why the host is limited (shown in forge status). The reason owns the limit: "
+        "host:max --reason R clears only R's limit, plain host:max clears all but runs' limits.",
+    )
     parser.add_argument("--for", dest="duration", help="Without a run: clear the limit automatically after this long (30m, 3h, 1d).")
     parser.add_argument(
         "--own",
         action="store_true",
-        help="Without a run, with --reason: touch only a limit that is unset or has this reason, so "
-        "another reason's limit is neither replaced nor cleared.",
+        help="Kept for old callers: every reason now owns its own limit, so another reason's limit is "
+        "neither replaced nor cleared. Requires --reason.",
     )
     # Host the command was typed on; forwarded to the coordinator so a host
     # limit records who set it (not the coordinator itself).
@@ -230,7 +234,8 @@ def add_worker_set_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--force",
         action="store_true",
-        help="Allow a thread budget above the detected hardware, and kill excess worker processes instead of draining them.",
+        help="Allow a thread budget above the detected hardware, and kill excess worker processes instead of draining them. "
+        "With plain host:max, also clear limits held by runs.",
     )
     parser.add_argument("--jobs", type=int, default=4, help="Maximum workers to prepare concurrently.")
     parser.add_argument("--task-attempts", type=int, default=2, help="Total attempts per task before final failure.")
