@@ -1815,7 +1815,9 @@ _HTML = r"""<!DOCTYPE html>
       const yMax = Math.max(0.5, ...ys.map(y => y + 0.1));
       const yMin = Math.min(-0.5, ...lines.map(l => Number(l.y) - 0.1), ...ys.map(y => y - 0.1));
       const xTotal = Math.max(1, Number(graph?.x_total) || 1);
-      const X = x => ((Number(x) - 0.5) / xTotal) * w;
+      // Round 1 at the left edge, the last round at the right edge.
+      const pad = 10;
+      const X = x => pad + (xTotal > 1 ? (Number(x) - 1) / (xTotal - 1) : 0) * (w - 2 * pad);
       const Y = y => h - ((Number(y) - yMin) / (yMax - yMin)) * h;
       const parts = [];
       if (band && band.length === 2) {
@@ -1866,6 +1868,7 @@ _HTML = r"""<!DOCTYPE html>
       for (const sr of runs) {
         const graph = sr.graph || {};
         lines = graph.lines || lines;
+        xTotal = Math.max(xTotal, Number(graph.x_total) || 1);  // the planned rounds, so the axis does not grow
         band = graph.band || band;
         for (const s of graph.series || []) {
           if (!(s.points || []).length) continue;
