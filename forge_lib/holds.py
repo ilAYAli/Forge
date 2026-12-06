@@ -6,21 +6,32 @@ plays on that host: ``forge worker set pwa-mbp:0 --reason lichess``.  The cap
 is a hold kept on the coordinator; it applies to the active run at once and to
 every run started while it lasts, and ends with ``forge worker set host:max``
 or when its ``--for`` duration runs out.
+
+A host can have several holds at once, one per owner: the reason given
+(``lichess``, a training's name), ``manual`` when none is given, or
+``run:<id>`` for a run that holds a host itself (speed timing).  The lowest
+limit applies, and each owner sets and releases only its own hold, so a run
+releasing its hold never puts back a host that lichess paused meanwhile.
+Run holds always have a lease, renewed while the run lives.
 """
 
 from __future__ import annotations
 
+import fcntl
+import functools
 import re
 import socket
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
-from .capacity import normalize_utilization
+from .capacity import normalize_utilization, parse_utilization
 from .core import read_json, runs_dir, write_json
 
 HOLDS_FILE = "holds.json"
-HOLDS_SCHEMA = "forge.holds.v1"
+HOLDS_SCHEMA = "forge.holds.v2"
+MANUAL_OWNER = "manual"
+RUN_OWNER_PREFIX = "run:"
 
 _DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([smhd]?)\s*$", re.IGNORECASE)
 _DURATION_UNITS = {"": 60.0, "s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
@@ -38,7 +49,20 @@ def parse_duration(value: str) -> float:
     return float(match.group(1)) * _DURATION_UNITS[match.group(2).lower()]
 
 
-def _read() -> dict[str, dict[str, Any]]:
+def owner_for(reason: str | None) -> str:
+    return reason or MANUAL_OWNER
+
+
+def is_run_owner(owner: str) -> bool:
+    return owner.startswith(RUN_OWNER_PREFIX)
+
+
+def run_owner(run_id: str) -> str:
+    return f"{RUN_OWNER_PREFIX}{run_id}"
+
+
+def _read() -> dict[str, dict[str, dict[str, Any]]]:
+    """``{host: {owner: hold}}``; a v1 file's hold is owned by ``lichess`` or ``manual``."""
     path = holds_path()
     if not path.exists():
         return {}
@@ -47,13 +71,80 @@ def _read() -> dict[str, dict[str, Any]]:
     except (OSError, ValueError, SystemExit):
         return {}
     holds = payload.get("holds") if isinstance(payload, dict) else None
-    return {str(host): hold for host, hold in (holds or {}).items() if isinstance(hold, dict)}
+    v1 = not isinstance(payload, dict) or payload.get("schema") != HOLDS_SCHEMA
+    result: dict[str, dict[str, dict[str, Any]]] = {}
+    for host, entry in (holds or {}).items():
+        if not isinstance(entry, dict):
+            continue
+        if v1:
+            owned = {"lichess" if entry.get("reason") == "lichess" else MANUAL_OWNER: entry}
+        else:
+            owned = {str(owner): hold for owner, hold in entry.items() if isinstance(hold, dict)}
+        if owned:
+            result[str(host)] = owned
+    return result
 
 
-def _write(holds: dict[str, dict[str, Any]]) -> None:
+def _write(holds: dict[str, dict[str, dict[str, Any]]]) -> None:
     path = holds_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    write_json(path, {"schema": HOLDS_SCHEMA, "holds": holds})
+    write_json(path, {"schema": HOLDS_SCHEMA, "holds": {host: owned for host, owned in holds.items() if owned}})
+
+
+def _limit_rank(limit: Any, threads: int | None) -> float:
+    """Share of the host a limit leaves; lower is stricter.
+
+    A thread budget on a host of unknown size ranks below any nonzero share,
+    so a mixed pair resolves to the stricter guess.
+    """
+    try:
+        kind, amount = parse_utilization(limit)
+    except SystemExit:
+        return 1.0
+    if amount <= 0:
+        return 0.0
+    if kind == "percent":
+        return amount / 100.0
+    return amount / threads if threads else 1e-6 * amount
+
+
+def _host_threads(host: str) -> int | None:
+    try:
+        from .capacity import read_cached_hardware
+
+        hardware = read_cached_hardware(host, max_age=None) or {}
+        return int(hardware.get("threads") or 0) or None
+    except (SystemExit, ValueError, TypeError, OSError):
+        return None
+
+
+def lowest_hold(host: str, owned: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
+    """The hold that limits ``host`` most, with its ``owner`` added."""
+    if not owned:
+        return None
+    threads = _host_threads(host) if len(owned) > 1 else None
+    owner, hold = min(owned.items(), key=lambda item: (_limit_rank(item[1].get("limit"), threads), item[0]))
+    return {**hold, "owner": owner}
+
+
+def _serialized(function: Callable[..., Any]) -> Callable[..., Any]:
+    """Run a read-modify-write of holds.json under a file lock.
+
+    A speed run renews its lease every minute while lichess or a person runs
+    worker set; without the lock one write could drop the other's hold.
+    """
+    @functools.wraps(function)
+    def locked(*args: Any, **kwargs: Any) -> Any:
+        path = holds_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path.with_name(path.name + ".lock"), "a") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            try:
+                return function(*args, **kwargs)
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+
+    return locked
 
 
 def _expired(hold: dict[str, Any], now: float) -> bool:
@@ -61,24 +152,45 @@ def _expired(hold: dict[str, Any], now: float) -> bool:
     return until is not None and float(until) <= now
 
 
-def active_holds(now: float | None = None) -> dict[str, dict[str, Any]]:
-    """Holds in force now (expired ones are left for :func:`expire_holds`)."""
+def active_owned_holds(now: float | None = None) -> dict[str, dict[str, dict[str, Any]]]:
+    """``{host: {owner: hold}}`` in force now (expired ones are left for :func:`expire_holds`)."""
     now = time.time() if now is None else now
     try:
         holds = _read()
     except SystemExit:
         return {}
-    return {host: hold for host, hold in holds.items() if not _expired(hold, now)}
+    result = {}
+    for host, owned in holds.items():
+        live = {owner: hold for owner, hold in owned.items() if not _expired(hold, now)}
+        if live:
+            result[host] = live
+    return result
+
+
+def active_holds(now: float | None = None) -> dict[str, dict[str, Any]]:
+    """Each held host's lowest hold in force now, with its ``owner``."""
+    result = {}
+    for host, owned in active_owned_holds(now).items():
+        hold = lowest_hold(host, owned)
+        if hold is not None:
+            result[host] = hold
+    return result
 
 
 def host_hold_limit(host: str) -> str | None:
-    hold = active_holds().get(host)
+    hold = lowest_hold(host, active_owned_holds().get(host, {}))
     return str(hold["limit"]) if hold else None
 
 
+@_serialized
 def set_hold(
     host: str, limit: str, *, reason: str | None, seconds: float | None, by: str | None = None,
+    owner: str | None = None,
 ) -> dict[str, Any]:
+    """Add or replace ``owner``'s hold on ``host``; other owners' holds stay."""
+    owner = owner or owner_for(reason)
+    if is_run_owner(owner) and seconds is None:
+        raise SystemExit(f"{host}: a run's hold needs a lease")
     now = time.time()
     hold: dict[str, Any] = {
         "limit": normalize_utilization(limit, label=host),
@@ -89,27 +201,72 @@ def set_hold(
     if seconds is not None:
         hold["until_epoch"] = now + seconds
     holds = _read()
-    holds[host] = hold
+    holds.setdefault(host, {})[owner] = hold
     _write(holds)
-    return hold
+    return {**hold, "owner": owner}
 
 
-def clear_hold(host: str) -> dict[str, Any] | None:
+@_serialized
+def renew_hold(host: str, owner: str, seconds: float) -> bool:
+    """Extend ``owner``'s lease on ``host``; False if that hold is gone."""
     holds = _read()
-    hold = holds.pop(host, None)
-    if hold is not None:
-        _write(holds)
-    return hold
+    hold = holds.get(host, {}).get(owner)
+    if hold is None:
+        return False
+    hold["until_epoch"] = time.time() + seconds
+    _write(holds)
+    return True
 
 
-def expire_holds(now: float | None = None) -> list[str]:
-    """Remove holds whose time is up; return their hosts."""
+@_serialized
+def clear_hold(host: str, owner: str | None = None, *, include_runs: bool = False) -> dict[str, dict[str, Any]] | None:
+    """Remove ``owner``'s hold on ``host``; return the removed holds by owner.
+
+    Without an owner, remove every hold except runs' (a run's hold ends with
+    the run or its lease), or all of them with ``include_runs``.
+    """
+    holds = _read()
+    owned = holds.get(host, {})
+    if owner is not None:
+        removed = {owner: owned[owner]} if owner in owned else {}
+    else:
+        removed = {name: hold for name, hold in owned.items() if include_runs or not is_run_owner(name)}
+    if not removed:
+        return None
+    for name in removed:
+        owned.pop(name)
+    _write(holds)
+    return removed
+
+
+def _run_finished(run_id: str) -> bool:
+    from .speed import is_speed_run, speed_run_holding
+    from .status import run_dir_has_terminal_completion
+
+    if is_speed_run(run_id):
+        return not speed_run_holding(run_id)
+
+    run_dir = runs_dir() / run_id
+    return not run_dir.is_dir() or run_dir_has_terminal_completion(run_dir)
+
+
+@_serialized
+def expire_holds(now: float | None = None, run_finished: Callable[[str], bool] | None = None) -> list[str]:
+    """Remove holds whose lease is up and runs' holds whose run is gone or done; return their hosts."""
     now = time.time() if now is None else now
+    run_finished = run_finished or _run_finished
     holds = _read()
-    expired = [host for host, hold in holds.items() if _expired(hold, now)]
+    expired: list[str] = []
+    for host, owned in holds.items():
+        gone = [
+            owner for owner, hold in owned.items()
+            if _expired(hold, now) or (is_run_owner(owner) and run_finished(owner[len(RUN_OWNER_PREFIX):]))
+        ]
+        for owner in gone:
+            owned.pop(owner)
+        if gone:
+            expired.append(host)
     if expired:
-        for host in expired:
-            holds.pop(host)
         _write(holds)
     return expired
 
@@ -119,6 +276,9 @@ def describe_hold(host: str, hold: dict[str, Any], now: float | None = None) -> 
     text = f"{host} max {hold.get('limit')}"
     if hold.get("reason"):
         text += f" ({hold['reason']})"
+    owner = str(hold.get("owner") or "")
+    if owner and owner not in {str(hold.get("reason") or ""), MANUAL_OWNER}:
+        text += f" [{owner}]"
     since = hold.get("since_epoch")
     if since is not None:
         text += f" since {time.strftime('%H:%M', time.localtime(float(since)))}"
@@ -145,16 +305,27 @@ def describe_holds(holds: dict[str, dict[str, Any]], now: float | None = None) -
     """One line per group of hosts with the same limit, reason, origin and end.
 
     Several hosts are often limited together (``worker set a,b,c:0``); listing
-    each with its own copy of the reason and time is unreadable.
+    each with its own copy of the reason and time is unreadable.  Takes
+    ``{host: hold}`` or, to list every owner's hold, ``{host: {owner: hold}}``.
     """
     now = time.time() if now is None else now
+    entries: list[tuple[str, dict[str, Any]]] = []
+    for host, value in sorted(holds.items()):
+        if "limit" in value:
+            entries.append((host, value))
+        else:
+            entries.extend((host, {**hold, "owner": owner}) for owner, hold in sorted(value.items()))
     groups: dict[tuple[Any, ...], list[str]] = {}
-    for host, hold in sorted(holds.items()):
+    for host, hold in entries:
         since = hold.get("since_epoch")
         until = hold.get("until_epoch")
+        owner = str(hold.get("owner") or "")
+        reason = str(hold.get("reason") or "")
+        if owner and owner not in {reason, MANUAL_OWNER}:
+            reason = f"{reason} [{owner}]" if reason else owner
         key = (
             str(hold.get("limit")),
-            str(hold.get("reason") or ""),
+            reason,
             str(hold.get("by") or ""),
             None if since is None else time.strftime("%H:%M", time.localtime(float(since))),
             None if until is None else max(0, int((float(until) - now) // 60)),

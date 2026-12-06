@@ -13,6 +13,7 @@ from .templates import *
 from .shell import *
 from .spsa import *
 from .reports import *
+from .speed import add_speed_parsers
 
 try:
     from .web import cmd_web
@@ -37,6 +38,7 @@ COMMON_COMMANDS = [
     "label",
     "sprt",
     "spsa",
+    "speed",
     "sync",
     "sh",
     "jobs",
@@ -91,6 +93,7 @@ RESERVED_COMMANDS = {
     "spsa-next",
     "spsa-submit",
     "spsa-worker",
+    "speed-drive",
     "web",
 }
 
@@ -216,13 +219,17 @@ def add_worker_set_options(parser: argparse.ArgumentParser) -> None:
             "until changed; host:max clears the limit."
         ),
     )
-    parser.add_argument("--reason", help="Without a run: why the host is limited (shown in forge status).")
+    parser.add_argument(
+        "--reason",
+        help="Without a run: why the host is limited (shown in forge status). The reason owns the limit: "
+        "host:max --reason R clears only R's limit, plain host:max clears all but runs' limits.",
+    )
     parser.add_argument("--for", dest="duration", help="Without a run: clear the limit automatically after this long (30m, 3h, 1d).")
     parser.add_argument(
         "--own",
         action="store_true",
-        help="Without a run, with --reason: touch only a limit that is unset or has this reason, so "
-        "another reason's limit is neither replaced nor cleared.",
+        help="Kept for old callers: every reason now owns its own limit, so another reason's limit is "
+        "neither replaced nor cleared. Requires --reason.",
     )
     # Host the command was typed on; forwarded to the coordinator so a host
     # limit records who set it (not the coordinator itself).
@@ -230,7 +237,8 @@ def add_worker_set_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--force",
         action="store_true",
-        help="Allow a thread budget above the detected hardware, and kill excess worker processes instead of draining them.",
+        help="Allow a thread budget above the detected hardware, and kill excess worker processes instead of draining them. "
+        "With plain host:max, also clear limits held by runs.",
     )
     parser.add_argument("--jobs", type=int, default=4, help="Maximum workers to prepare concurrently.")
     parser.add_argument("--task-attempts", type=int, default=2, help="Total attempts per task before final failure.")
@@ -336,7 +344,9 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
         description=(
             "Run the built-in adaptive SPSA template. Forge keeps one long-lived "
-            "task per match shard and synchronizes theta updates between iterations."
+            "task per match shard; each shard repeatedly takes a perturbation from the "
+            "coordinator and its result updates theta as soon as it arrives, so no host "
+            "waits for another."
         ),
     )
     spsa.add_argument("template_args", nargs=argparse.REMAINDER, help="Run options and SPSA arguments.")
@@ -374,6 +384,8 @@ def build_parser() -> argparse.ArgumentParser:
     spsa_worker.add_argument("--output", required=True)
     spsa_worker.add_argument("--uci", action="append", default=[])
     spsa_worker.set_defaults(func=cmd_spsa_worker)
+
+    add_speed_parsers(sub, ForgeHelpFormatter)
 
     shell = sub.add_parser(
         "sh",

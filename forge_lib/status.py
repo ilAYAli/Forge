@@ -14,7 +14,7 @@ from .tasks import *
 QUEUE_MONITOR_NAME = "queue-monitor.json"
 PROGRESS_HISTORY_NAME = "progress-history.jsonl"
 FINISHED_PROGRESS_CACHE_NAME = "finished-progress.jsonl"
-PROGRESS_GRAPH_VERSION = 9
+PROGRESS_GRAPH_VERSION = 10
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 WORKER_REDEPLOY_INTERVAL_SECONDS = 300.0
 WORKER_REDEPLOY_MAX_ATTEMPTS = 3
@@ -36,18 +36,36 @@ PROGRESS_GRAPH_SERIES_OPTION_KEYS = {
 
 
 def host_limit_texts() -> list[str]:
-    from .holds import active_holds, describe_holds
+    from .holds import active_owned_holds, describe_holds
 
-    return describe_holds(active_holds())
+    return describe_holds(active_owned_holds())
 
 def print_holds() -> None:
-    from .holds import active_holds, describe_holds
+    from .holds import active_owned_holds, describe_holds
 
-    holds = active_holds()
+    holds = active_owned_holds()
     if holds:
         print("host limits:")
         for text in describe_holds(holds):
             print(f"  {text}")
+    for line in speed_run_lines():
+        print(line)
+
+def speed_run_lines() -> list[str]:
+    try:
+        from .speed import speed_status_lines
+
+        return speed_status_lines()
+    except Exception as exc:  # a broken speed run must not break forge status
+        return [f"speed: {exc}"]
+
+def speed_run_payloads() -> list[dict[str, Any]]:
+    try:
+        from .speed import speed_status_payloads
+
+        return speed_status_payloads()
+    except Exception:
+        return []
 
 def cmd_status(args: argparse.Namespace) -> int:
     color_enabled = status_color_enabled(args)
@@ -227,6 +245,12 @@ def run_status_on_coordinator(args: argparse.Namespace, coordinator_runs: str) -
         print("host limits:")
         for text in host_limits:
             print(f"  {text}")
+    speed_runs = payload.get("speed_runs") if isinstance(payload, dict) else None
+    for speed_run in speed_runs or []:
+        if isinstance(speed_run, dict) and speed_run.get("status") not in {"done", "failed", "cancelled"}:
+            print(f"speed {speed_run.get('name')}: {speed_run.get('reference')} vs {speed_run.get('candidate')}")
+            for series in (speed_run.get("graph") or {}).get("series") or []:
+                print(f"  {series.get('name')}: {series.get('label')}")
     rc = print_delegated_status_payload(args, payload, runs_label=coordinator_runs)
     if result.stderr:
         print(result.stderr, end="", file=sys.stderr)
@@ -1298,7 +1322,8 @@ def spsa_summary_progress(summary: dict[str, Any]) -> str:
 
     start = int(state.get("start_iteration", config.get("start_iteration", 0)))
     total = int(state.get("iterations", config.get("iterations", 0)))
-    done = min(total, max(0, int(state.get("k", start)) - start))
+    tickets = max(1, int(state.get("iteration_tickets", config.get("iteration_tickets", 1))))
+    done = min(total, max(0, int(state.get("k", start)) - start) // tickets)
     parts = [f"iterations={done}/{total}"]
 
     iteration_seconds = state.get("iteration_seconds_ema")
@@ -2220,6 +2245,8 @@ def sprt_decision_fields(summary: dict[str, Any]) -> list[str]:
     if not isinstance(stop, dict) or stop.get("reason") != "aggregate_sprt_decision":
         return []
     decision = stop.get("decision")
+    if isinstance(decision, dict) and decision.get("reason") == SPRT_CHECKPOINT_REASON:
+        return [f"sprt=rejected_at_{decision.get('checkpoint')}"]
     side = decision.get("side") if isinstance(decision, dict) else None
     if side not in {"H0", "H1"}:
         return []
@@ -2325,6 +2352,7 @@ def print_run_status(
             "collapsed_failures": [str(item["run"]) for item in collapsed_failures],
             "collapsed_failures_count": len(collapsed_failures),
             "host_limits": host_limit_texts(),
+            "speed_runs": speed_run_payloads(),
         }
         print(json.dumps(payload, sort_keys=True))
         return 0 if all(not run_failed(item) for item in filtered) else 1
@@ -3172,6 +3200,13 @@ def worker_process_status_rows(
         })
     rows.sort(key=lambda row: worker_id_sort_key(str(row["worker_id"])))
     return rows
+
+def live_worker_processes(manifest: dict[str, Any], *, pending: int) -> list[dict[str, Any]]:
+    """Worker processes of this run whose heartbeat is fresh."""
+    return [
+        row for row in worker_process_status_rows(manifest, pending=pending)
+        if row["state"] != "stale"
+    ]
 
 def configured_worker_slots(worker: dict[str, Any]) -> int:
     try:
@@ -4581,27 +4616,29 @@ def pooled_los_percent(elo: float, ci: float) -> float:
     z = elo / (ci / 1.96)
     return 50.0 * (1.0 + math.erf(z / math.sqrt(2.0)))
 
+def sprt_pooled_elo_ci(stats: dict[str, Any]) -> tuple[float, float | None]:
+    """The run's pooled Elo and its 95% half-width (None when unknown)."""
+    weight_total = int(stats["weight_total"])
+    pentanomial = stats.get("pentanomial")
+    paired_estimate = pentanomial_elo_ci(pentanomial) if isinstance(pentanomial, list) else None
+    if paired_estimate is not None:
+        return paired_estimate
+    pooled_elo = score_rate_elo(float(stats["weighted_score"]) / weight_total)
+    ci_weight_total = int(stats["ci_weight_total"])
+    if not isinstance(pentanomial, list) and ci_weight_total > 0:
+        return pooled_elo, math.sqrt(float(stats["weighted_ci_squares"])) / ci_weight_total
+    return pooled_elo, None
+
 def sprt_aggregate_fields(summary: dict[str, Any]) -> list[str]:
     stats = sprt_aggregate_stats(summary)
     if not stats:
         return []
-    weight_total = int(stats["weight_total"])
-    pentanomial = stats.get("pentanomial")
-    paired_estimate = pentanomial_elo_ci(pentanomial) if isinstance(pentanomial, list) else None
-    pooled_elo = (
-        paired_estimate[0]
-        if paired_estimate is not None
-        else score_rate_elo(float(stats["weighted_score"]) / weight_total)
-    )
+    pooled_elo, pooled_ci = sprt_pooled_elo_ci(stats)
     fields = [f"elo={pooled_elo:+.1f}"]
-    ci_weight_total = int(stats["ci_weight_total"])
-    pooled_ci = 0.0
-    if paired_estimate is not None:
-        pooled_ci = paired_estimate[1]
+    if pooled_ci is not None:
         fields.append(f"ci={pooled_ci:.1f}")
-    elif not isinstance(pentanomial, list) and ci_weight_total > 0:
-        pooled_ci = math.sqrt(float(stats["weighted_ci_squares"])) / ci_weight_total
-        fields.append(f"ci={pooled_ci:.1f}")
+    else:
+        pooled_ci = 0.0
     if int(stats["llr_count"]) > 0:
         fields.append(format_llr_field(
             float(stats["llr_total"]),
@@ -4618,7 +4655,18 @@ def sprt_aggregate_fields(summary: dict[str, Any]) -> list[str]:
         fields.append(f"draw={float(stats['weighted_draw']) / draw_weight_total:.1f}%")
     return fields
 
+def sprt_recorded_checkpoint_decision(summary: dict[str, Any]) -> dict[str, Any] | None:
+    stop = summary.get("stop")
+    if not isinstance(stop, dict) or stop.get("reason") != "aggregate_sprt_decision":
+        return None
+    decision = stop.get("decision")
+    if isinstance(decision, dict) and decision.get("reason") == SPRT_CHECKPOINT_REASON:
+        return decision
+    return None
+
 def sprt_aggregate_decision(summary: dict[str, Any]) -> dict[str, Any] | None:
+    if (recorded := sprt_recorded_checkpoint_decision(summary)) is not None:
+        return recorded
     stats = sprt_aggregate_stats(summary)
     if not stats or int(stats.get("llr_count") or 0) <= 0:
         return None
@@ -4645,6 +4693,83 @@ def sprt_aggregate_decision(summary: dict[str, Any]) -> dict[str, Any] | None:
         "bound": bound,
         "percent": llr / bound * 100.0,
         "games": int(stats["weight_total"]),
+    }
+
+SPRT_CHECKPOINT_REASON = "reject_checkpoint"
+
+def sprt_reject_checkpoints(manifest: dict[str, Any]) -> list[int]:
+    """Game counts from the run's --reject-at, ascending."""
+    template = manifest.get("template")
+    parameters = template.get("parameters") if isinstance(template, dict) else None
+    raw = parameters.get("reject_at") if isinstance(parameters, dict) else None
+    if raw is None or str(raw).strip() == "":
+        return []
+    return parse_reject_at(str(raw))
+
+def parse_reject_at(text: str) -> list[int]:
+    counts: set[int] = set()
+    for item in text.split(","):
+        item = item.strip()
+        if not item.isdigit() or int(item) <= 0:
+            raise SystemExit(f"sprt: --reject-at {text!r}: expected positive game counts such as 2000,4000")
+        counts.add(int(item))
+    return sorted(counts)
+
+def sprt_checkpoints_path(manifest: dict[str, Any]) -> Path:
+    return state_dir(manifest) / "checkpoints.json"
+
+def sprt_checkpoint_decision(manifest: dict[str, Any], summary: dict[str, Any]) -> dict[str, Any] | None:
+    """Check each --reject-at count once, when the pooled games first reach it.
+
+    A checkpoint rejects the candidate when the 95% upper bound is below
+    zero (elo + ci < 0).  Every check is recorded in checkpoints.json, so a
+    checkpoint is judged on the games at the moment it was reached and is
+    never looked at again; checking continuously would raise the chance of
+    rejecting a real gain.
+    """
+    checkpoints = sprt_reject_checkpoints(manifest)
+    if not checkpoints:
+        return None
+    stats = sprt_aggregate_stats(summary)
+    if not stats:
+        return None
+    games = int(stats["weight_total"])
+    path = sprt_checkpoints_path(manifest)
+    record = read_state_json(path)
+    checked = record.get("checked") if isinstance(record, dict) else None
+    if not isinstance(checked, list):
+        checked = []
+    checked_counts = {int(item["games_at"]) for item in checked if isinstance(item, dict) and "games_at" in item}
+    reached = [count for count in checkpoints if count <= games and count not in checked_counts]
+    if not reached:
+        return None
+    elo, ci = sprt_pooled_elo_ci(stats)
+    if ci is None or not math.isfinite(elo) or not math.isfinite(ci):
+        return None
+    rejected = elo + ci < 0.0
+    checkpoint = reached[-1]
+    for count in reached:
+        checked.append({
+            "games_at": count,
+            "games": games,
+            "elo": elo,
+            "ci": ci,
+            "rejected": rejected and count == checkpoint,
+            "checked_at": now(),
+        })
+    state_dir(manifest).mkdir(parents=True, exist_ok=True)
+    write_json(path, {"schema": SCHEMA, "checkpoints": checkpoints, "checked": checked})
+    if not rejected:
+        return None
+    return {
+        "reason": SPRT_CHECKPOINT_REASON,
+        "side": "H0",
+        "result": "rejected",
+        "checkpoint": checkpoint,
+        "elo": elo,
+        "ci": ci,
+        "games": games,
+        "message": f"rejected at checkpoint {checkpoint}: elo {elo:+.1f} ±{ci:.1f}",
     }
 
 PROGRESS_RESERVED_FIELDS = {"done", "total", "output", "output_rate", "rate"}
@@ -5121,8 +5246,11 @@ def status_summary(
             unit, total = config_progress
             progress_totals[unit] = progress_totals.get(unit, 0) + total
         if include_completed_progress and state in {"done", "fail", "pending"}:
-            # For pending tasks, skip the expensive multi-path scan if the log doesn't exist.
-            if state == "pending" and not task_log_path(manifest, task).exists():
+            # For pending tasks, skip the scan when no progress file exists; an
+            # output log can hold progress even without the task's own log.
+            if state == "pending" and not any(
+                path.exists() for path in task_progress_candidate_paths(manifest, task)
+            ):
                 progress_data = None
             else:
                 progress_data = task_log_progress_data(manifest, task)
@@ -5316,6 +5444,12 @@ def status_summary(
         current_progress_graph,
         completed_tasks=counts["done"],
     )
+    if manifest_kind == "spsa":
+        from .spsa import spsa_theta_graph
+
+        theta_graph = spsa_theta_graph(manifest, state_dir(manifest).parent)
+        if theta_graph is not None:
+            progress_graph = {"version": PROGRESS_GRAPH_VERSION, **theta_graph}
     worker_processes = worker_process_status_rows(
         manifest,
         pending=counts["pending"],
@@ -5749,6 +5883,8 @@ def _cmd_wait(args: argparse.Namespace) -> int:
             request_stop_for_run(manifest_path, manifest, lease_seconds=args.lease_seconds)
             return finish("run_fail", "failed", 1, manifest)
         decision = sprt_aggregate_decision(summary)
+        if decision is None and summary_is_sprt(summary):
+            decision = sprt_checkpoint_decision(manifest, summary)
         if decision is not None:
             result = finalize_sprt_aggregate_decision(
                 manifest_path,
@@ -5757,11 +5893,14 @@ def _cmd_wait(args: argparse.Namespace) -> int:
                 lease_seconds=args.lease_seconds,
             )
             if result["changed"]:
-                side = decision["side"]
-                llr = float(decision["llr"])
-                bound = float(decision["bound"])
+                if decision.get("reason") == SPRT_CHECKPOINT_REASON:
+                    reached = f"{decision['message']} after {decision['games']} games"
+                else:
+                    llr = float(decision["llr"])
+                    bound = float(decision["bound"])
+                    reached = f"aggregate {decision['side']} reached llr={llr:.2f}/{bound:.2f}"
                 print(
-                    f"sprt: aggregate {side} reached llr={llr:.2f}/{bound:.2f}; "
+                    f"sprt: {reached}; "
                     f"skipped={result['skipped']} cancel={result['cancelled']}",
                     flush=True,
                 )
@@ -5797,6 +5936,9 @@ def _cmd_wait(args: argparse.Namespace) -> int:
             and not stop_requested(manifest)
             and not worker_deploy_launching(summary)
             and not run_launch_stale(summary)
+            # A worker between two tasks holds no claim but is still alive;
+            # redeploying then starts a second setup beside it.
+            and not live_worker_processes(manifest, pending=counts["pending"])
         ):
             run_name = manifest_path.parent.name
             print(f"wait: no active workers with {counts['pending']} pending task(s); redeploying {run_name}", flush=True)

@@ -418,6 +418,7 @@ SPRT_TEMPLATE_CONTROL_ARGS = {
     "games",
     "hash",
     "reference_net",
+    "reject_at",
     "shards",
 }
 
@@ -789,6 +790,10 @@ def parse_sprt_template_parameters(template_name: str, template: dict[str, Any],
             raise SystemExit(f"sprt: --{key} must be between 0 and 1")
     if int(values.get("book_offset", 0)) < 0:
         raise SystemExit("sprt: --book-offset must be non-negative")
+    if str(values.get("reject_at") or "").strip():
+        from .status import parse_reject_at
+
+        values["reject_at"] = ",".join(str(count) for count in parse_reject_at(str(values["reject_at"])))
     if "book_seed" not in values:
         values["book_seed"] = secrets.randbelow(2**31)
     return values
@@ -1968,7 +1973,7 @@ def cmd_template_run(args: argparse.Namespace) -> int:
             notify_command=notify_command,
             task_complete_command=task_complete_command,
             task_complete_sync=task_complete_sync,
-            comment=comment,
+            comment=combined or None,
             no_color=run_options.no_color,
             verbose=run_options.verbose,
             command_label="run",

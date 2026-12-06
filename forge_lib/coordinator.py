@@ -29,6 +29,7 @@ LOCAL_WORKER_COMMANDS = {
     "spsa-next",
     "spsa-submit",
     "spsa-worker",
+    "speed-drive",
     "sync-repos",
     "work",
 }

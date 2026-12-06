@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import datetime
 import re
 import threading
@@ -108,6 +109,7 @@ _HTML = r"""<!DOCTYPE html>
     .run-start { width: 12ch; margin-left: 8px; }
     .run-completion { color: var(--yel); }
     .run-spacer { flex: 1; min-width: 0; }
+    .verdict-warn { color: var(--yel); font-weight: 600; }
     .badge { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 10px; flex-shrink: 0; }
     .badge.current { background: rgba(212,168,34,.15); color: var(--yel); }
     .badge.stopping { background: rgba(200,142,74,.16); color: var(--warn); }
@@ -1771,6 +1773,7 @@ _HTML = r"""<!DOCTYPE html>
         || (selfplayNames.has('wins') && selfplayNames.has('losses') && selfplayNames.has('draws'));
       const labelingSeries = isLabelingGraph ? allSeries : [];
       const isTrainingGraph = ['train', 'distributed-train'].includes(String(run?.kind || '').toLowerCase());
+      const isSpsaGraph = String(run?.kind || '').toLowerCase() === 'spsa';
       const primary = eloSeries || allSeries.find(s => graphSeriesName(s.name) !== 'ci') || null;
       if (!primary) return '';
       const overlay = llrSeries && llrSeries !== primary ? llrSeries : null;
@@ -1787,10 +1790,12 @@ _HTML = r"""<!DOCTYPE html>
         ? graphCombinedRowHtml(genericSeries, graph, xTotal, {plotAll: true, valueSuffix: ''})
         : isLabelingGraph
         ? graphCombinedRowHtml(labelingSeries, graph, xTotal)
+        : isSpsaGraph
+        ? graphCombinedRowHtml(genericSeries, graph, xTotal, {plotAll: true, valueSuffix: '%'})
         : genericSeries.map(s => s === primary
           ? graphRowHtml(s, options, graph, xTotal, bandSeries, overlay)
           : graphRowHtml(s, options, graph, xTotal)).join('');
-      const graphTitle = isSelfplayGraph ? 'selfplay' : isLabelingGraph ? 'labeling' : title;
+      const graphTitle = isSelfplayGraph ? 'selfplay' : isLabelingGraph ? 'labeling' : isSpsaGraph ? 'parameter change, % of range' : title;
       const unit = isLabelingGraph
         ? ' · aggregate records/s over records scanned'
         : isSelfplayGraph
@@ -1801,6 +1806,138 @@ _HTML = r"""<!DOCTYPE html>
         + `<div class="graph-title"><span class="graph-title-main">${esc(graphTitle + unit + stopLabel)}</span></div>`
         + rows
         + `</div>`;
+    }
+
+    function speedGraphHtml(graph) {
+      const series = (graph?.series || []).map((s, i) => ({...s, color: s.color || GRAPH_COLORS[i % GRAPH_COLORS.length]}));
+      const h = 200, w = GRAPH_W;
+      const ys = series.flatMap(s => (s.points || []).map(p => Number(p.y))).filter(Number.isFinite);
+      const lines = graph?.lines || [];
+      const band = Array.isArray(graph?.band) ? graph.band.map(Number) : null;
+      // A fixed -1%..+3% so points do not move as rounds come in; wider only if a value falls outside.
+      const yMax = Math.max(3, ...ys.map(y => y + 0.1));
+      const yMin = Math.min(-1, ...lines.map(l => Number(l.y) - 0.1), ...ys.map(y => y - 0.1));
+      const xTotal = Math.max(1, Number(graph?.x_total) || 1);
+      // Round 1 at the left edge, the last round at the right edge.
+      const pad = 10;
+      const X = x => pad + (xTotal > 1 ? (Number(x) - 1) / (xTotal - 1) : 0) * (w - 2 * pad);
+      const Y = y => h - ((Number(y) - yMin) / (yMax - yMin)) * h;
+      const parts = [];
+      // Grid lines like the SPRT and SPSA graphs: top, middle of each half, bottom.
+      for (const v of [yMax, yMax / 2, yMin / 2, yMin]) {
+        parts.push(`<line class="graph-grid" x1="0" x2="${w}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}"></line>`);
+      }
+      if (band && band.length === 2) {
+        parts.push(`<rect class="graph-band" x="0" y="${Y(band[1])}" width="${w}" height="${Math.max(0, Y(band[0]) - Y(band[1]))}"></rect>`);
+      }
+      for (const line of lines) {
+        const cls = line.style === 'dashed' ? 'graph-bound' : 'graph-grid';
+        const style = line.style === 'dashed' ? ' style="opacity:.75;stroke-width:1"' : ' style="stroke:#7389a7;opacity:.9"';
+        parts.push(`<line class="${cls}"${style} x1="0" x2="${w}" y1="${Y(line.y)}" y2="${Y(line.y)}"></line>`);
+      }
+      for (const s of series) {
+        const pts = (s.points || []).filter(p => Number.isFinite(Number(p.y)));
+        if (!pts.length) continue;
+        const faded = ['waiting', 'timing', 'pending'].includes(String(s.state || ''));
+        const opacity = faded ? ' opacity:.45;' : '';
+        const d = pts.map((p, i) => `${i ? 'L' : 'M'}${X(p.x).toFixed(1)} ${Y(p.y).toFixed(1)}`).join(' ');
+        if (pts.length > 1) parts.push(`<path class="graph-line" d="${d}" style="stroke:${s.color};${opacity}"></path>`);
+        const dots = pts.map(p => `M${X(p.x).toFixed(1)} ${Y(p.y).toFixed(1)} l0 0`).join(' ');
+        parts.push(`<path d="${dots}" style="stroke:${s.color};stroke-width:7;stroke-linecap:round;fill:none;vector-effect:non-scaling-stroke;${opacity}"><title>${esc(s.name)}</title></path>`);
+      }
+      const ticks = Array.from({length: xTotal}, (_, i) =>
+        `<span style="position:absolute;left:${(X(i + 1) / w * 100).toFixed(2)}%;transform:translateX(-50%)">${i + 1}</span>`).join('');
+      const yTicks = [yMax, 0, ...lines.filter(l => Number(l.y) !== 0).map(l => Number(l.y)), yMin]
+        .filter((v, i, all) => all.slice(0, i).every(o => Math.abs(Y(o) - Y(v)) >= 14))
+        .map(v => `<span${v === 0 ? ' class="zero"' : ''} style="position:absolute;right:0;top:${(Y(v) / h * 100).toFixed(2)}%;transform:translateY(-50%)">${esc(fmtGraphNumber(Math.round(v * 100) / 100))}%</span>`).join('');
+      const legend = series.map(s =>
+        `<span class="graph-legend-item"><span class="graph-legend-dot" style="background:${s.color}"></span>`
+        + `<span class="graph-legend-name">${esc(s.name)}</span>`
+        + `<span class="graph-legend-value">${esc(s.label || '')}</span></span>`).join('');
+      return `<div class="task-graph"><div class="graph-title"><span class="graph-title-main">${esc(graph?.title || 'speed gain, %')} · x: rounds</span></div>`
+        + `<div class="graph-legend" style="margin-bottom:4px">${legend}</div>`
+        + `<div class="graph-row">`
+        + `<span class="graph-axis" style="height:${h}px;position:relative;padding:0">${yTicks}</span>`
+        + `<span class="graph-plot" style="height:${h + 22}px">`
+        + `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" style="height:${h}px" aria-label="${attrEsc(graph?.title || 'speed gain, %')}">`
+        + parts.join('')
+        + `</svg>`
+        + `<span class="graph-x-axis" style="position:relative;display:block">${ticks}</span>`
+        + `</span></div></div>`;
+    }
+
+    function renderSpeedRun(sr, historyRun = false) {
+      // Laid out like an SPRT run card: a header with timing, badge and result fields that opens
+      // to sections (graph, hosts, report).
+      const now = Date.now() / 1000;
+      const status = String(sr.status || '');
+      const running = ['running', 'starting'].includes(status);
+      const state = running ? 'current' : status === 'done' ? 'done' : status === 'cancelled' ? 'stopped' : 'failed';
+      const stateLabel = running ? 'active' : status === 'done' ? 'completed' : status;
+      const rId = rbid(`speed:${sr.name}`);
+      const bodyOpen = resolveOpen(rId, running);
+      const pad = n => String(n).padStart(2, '0');
+      const created = Number(sr.created_epoch) || 0;
+      const d = new Date(created * 1000);
+      const start = `${pad(d.getDate())} ${'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ')[d.getMonth()]} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      const elapsed = fmtAge(Math.max(0, (Number(sr.finished_epoch) || now) - created));
+      const eta = Number(sr.eta_epoch);
+      const etaText = running ? (Number.isFinite(eta) && eta > 0 ? fmtRunEta(Math.max(0, eta - now)) : 'ETA: waiting for hosts') : '';
+      const series = (sr.graph?.series || []).map((s, i) => ({...s, color: GRAPH_COLORS[i % GRAPH_COLORS.length]}));
+      const verdict = sr.verdict?.verdict;
+      const fields = [];
+      // Colored like SPRT's elo/llr: the verdict by outcome, each host's gain by sign.
+      const field = (key, value, cls) => `<span class="field">${esc(key)}=<span class="${cls}">${esc(value)}</span></span>`;
+      if (verdict) {
+        const cls = verdict === 'pass' ? 'elo-pos' : verdict === 'fail' ? 'elo-neg' : 'verdict-warn';
+        fields.push(field('verdict', `${verdict}${running ? ' so far' : ''}`, cls));
+      }
+      for (const s of series) {
+        if (s.mean == null) continue;
+        const gain = `${Number(s.mean) >= 0 ? '+' : ''}${Number(s.mean).toFixed(2)}%`;
+        fields.push(field(s.name, gain, Math.abs(Number(s.mean)) < 0.1 ? 'elo-neu' : eloClass(gain).trim()));
+      }
+      const done = series.reduce((n, s) => n + Number((s.progress || [0, 0])[0]), 0);
+      const planned = series.reduce((n, s) => n + Number((s.progress || [0, 0])[1]), 0);
+      if (planned) fields.push(`<span class="field">rounds=${done}/${planned}</span>`);
+      const desc = `speed: ${sr.reference} vs ${sr.candidate}${sr.subject ? ' — ' + sr.subject : ''}`;
+      const hdr = `
+        <div class="run-hdr-top">
+          <span class="arrow${bodyOpen ? ' open' : ''}" onclick="event.stopPropagation();toggleId('${rId}')">&#9654;</span>
+          <span class="run-name">${esc(sr.name)}</span>
+          <span class="run-timing"><span class="run-start" title="started">${esc(start)}</span>
+          <span class="run-time-separator">·</span><span class="run-elapsed" title="elapsed">${esc(elapsed)}</span>
+          ${etaText ? `<span class="run-time-separator">·</span><span class="run-completion" title="estimated completion">${esc(etaText)}</span>` : ''}</span>
+          <span class="run-spacer"></span>
+          <span class="badge ${state}">${esc(stateLabel)}</span>
+        </div>
+        <div class="run-meta"><span class="run-desc">${esc(desc)}</span>${sr.error ? `<span class="run-comment">${esc(sr.error)}</span>` : ''}</div>
+        <div class="run-summary"><span class="run-fields">${fields.join(' &nbsp;')}</span></div>`;
+      const hostRows = series.map(s => {
+        const [hd, hp] = Array.isArray(s.progress) ? s.progress : [0, 0];
+        const hostEta = Number(s.eta_epoch);
+        const hostEtaText = running && ['timing', 'waiting', 'pending'].includes(String(s.state || '')) && Number.isFinite(hostEta) && hostEta > now
+          ? ` · ETA ${fmtEta(hostEta - now)}` : '';
+        const dot = (s.points || []).length
+          ? `<span class="graph-legend-dot" style="display:inline-block;background:${s.color}"></span>`
+          : `<span class="graph-legend-dot" style="display:inline-block;border:1px solid var(--dim)"></span>`;
+        return `<div class="group-row">${dot} <span style="color:${s.color}">${esc(s.name)}</span> `
+          + `<span class="run-desc">${hp ? `${hd}/${hp} rounds · ` : ''}${esc(s.label || '')}${hostEtaText}</span></div>`;
+      }).join('');
+      const sections = [];
+      if (series.some(s => (s.points || []).length)) {
+        sections.push(makeSection(rId, 'graphs', 'graphs', 'dim',
+          `<div class="task-graphs">${speedGraphHtml({...sr.graph, series})}</div>`, running));
+      }
+      const commandRows = renderCommands(sr.commands);
+      if (commandRows) sections.push(makeSection(rId, 'commands', 'commands', 'dim', commandRows, false));
+      sections.push(makeSection(rId, 'hosts', `hosts: <b>${series.length}</b>`, running ? 'yel' : 'dim', hostRows, running));
+      sections.push(makeSection(rId, 'report', 'report', 'dim',
+        `<pre style="margin:4px 0 6px;white-space:pre-wrap;font-size:11px">${esc(sr.report || '')}</pre>`, false));
+      return `<div class="run ${state}${historyRun ? ' history-run' : ''}${bodyOpen ? ' expanded' : ''}">
+        <div class="run-hdr" onclick="toggleRunHeader(event,'${rId}')">${hdr}</div>
+        <div class="run-body${bodyOpen ? ' open' : ''}" id="${rId}"><div class="run-tree">${sections.join('')}</div></div>
+      </div>`;
     }
 
     function renderRunGraph(r) {
@@ -2199,8 +2336,13 @@ _HTML = r"""<!DOCTYPE html>
       const queuedRuns = orderedRuns.filter(run => runDashboardGroup(run) === 0);
       const liveRuns = orderedRuns.filter(run => runDashboardGroup(run) === 1);
       const otherRuns = orderedRuns.filter(run => runDashboardGroup(run) === 2);
+      const speedRuns = Array.isArray(statusData.speed_runs) ? statusData.speed_runs : [];
+      // A finished speed run belongs in the history, like a finished SPRT run; only live ones on top.
+      const speedLive = speedRuns.filter(sr => ['running', 'starting'].includes(String(sr.status || '')));
+      const speedDone = speedRuns.filter(sr => !speedLive.includes(sr));
       const parts = [
         ...queuedRuns.map(run => renderRun(run, false)),
+        ...speedLive.map(sr => renderSpeedRun(sr)),
         ...liveRuns.map(run => renderRun(run, false)),
       ];
       const collapsedFailures = Array.isArray(statusData.collapsed_failures)
@@ -2219,6 +2361,7 @@ _HTML = r"""<!DOCTYPE html>
       }
       if (showInactiveRuns && historyData.loaded) {
         parts.push(historyNavHtml('top'));
+        if (historyData.page === 0 || !historyData.page) parts.push(...speedDone.map(sr => renderSpeedRun(sr, true)));
         parts.push(...otherRuns.map(run => renderRun(run, true)));
         if (historyData.pages > 1) parts.push(historyNavHtml('bottom'));
       } else {
@@ -2258,6 +2401,8 @@ _HTML = r"""<!DOCTYPE html>
       }
     }
 
+    const PAGE_VERSION = '__FORGE_PAGE_VERSION__';
+
     async function refresh() {
       if (refreshing) return;
       refreshing = true;
@@ -2273,6 +2418,10 @@ _HTML = r"""<!DOCTYPE html>
           run => run && !currentLiveRuns.has(run));
         if (finishedRunNames.length && showInactiveRuns) {
           await waitForHistoryRuns(finishedRunNames);
+        }
+        if (data.page_version && data.page_version !== PAGE_VERSION) {
+          location.reload();  // Forge was updated: load the new page, not just new data
+          return;
         }
         statusData = data;
         document.getElementById('err').style.display = 'none';
@@ -2320,7 +2469,9 @@ _HTML = r"""<!DOCTYPE html>
 </body>
 </html>"""
 
-_HTML_BYTES = _HTML.encode()
+# The page's own version: a tab whose page is older than the server's reloads itself.
+_PAGE_VERSION = hashlib.sha256(_HTML.encode()).hexdigest()[:12]
+_HTML_BYTES = _HTML.replace("__FORGE_PAGE_VERSION__", _PAGE_VERSION).encode()
 
 _SPRT_REPORT_HTML = r"""<!DOCTYPE html>
 <html lang="en">
@@ -3349,6 +3500,7 @@ def _api_status() -> bytes:
     if cached is None:
         return json.dumps(_empty_status_payload(loading=True, error=error)).encode()
     cached["refreshing"] = refreshing
+    cached["page_version"] = _PAGE_VERSION
     if error:
         cached["error"] = error
     return json.dumps(_compact_web_api_payload(cached), separators=(",", ":")).encode()
