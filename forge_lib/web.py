@@ -1900,7 +1900,7 @@ _HTML = r"""<!DOCTYPE html>
       }).join('');
       const chart = series.length
         ? `<div class="task-graphs">${speedGraphHtml({title: 'speed gain, %', x_total: xTotal, series, lines, band})}</div>` : '';
-      return `<div class="run ${live ? 'current' : 'done'} expanded">
+      return `<div class="run ${live ? 'current' : 'done'}">
         <div class="run-hdr"><div class="run-hdr-top"><span class="run-name">speed</span><span class="run-spacer"></span>
           <span class="badge ${live ? 'current' : 'done'}">${runs.length} run${runs.length === 1 ? '' : 's'}</span></div>
           ${chart}
