@@ -1881,13 +1881,17 @@ _HTML = r"""<!DOCTYPE html>
         const verdict = sr.verdict?.verdict;
         const color = verdict === 'pass' ? 'var(--grn)' : verdict === 'fail' ? 'var(--red)' : 'var(--yel)';
         const running = ['running', 'starting'].includes(status);
+        // The row starts with its lines' dots; a run with nothing timed has no line, so a hollow dot.
+        const runColors = (sr.graph?.series || []).map(s => colors.get(`${sr.name}|${s.name}`)).filter(Boolean);
+        const dots = runColors.length
+          ? runColors.map(color => `<span class="graph-legend-dot" style="display:inline-block;background:${color}"></span>`).join('')
+          : `<span class="graph-legend-dot" style="display:inline-block;border:1px solid var(--dim)" title="nothing timed"></span>`;
         const hosts = (sr.graph?.series || []).map(s => {
           const color = colors.get(`${sr.name}|${s.name}`);
-          const dot = color ? `<span class="graph-legend-dot" style="display:inline-block;background:${color};margin-right:4px"></span>` : '';
-          return `${dot}${esc(s.name)}: ${esc(s.label || '')}`;
+          return `<span${color ? ` style="color:${color}"` : ''}>${esc(s.name)}</span>: ${esc(s.label || '')}`;
         }).join(' · ');
         const started = (String(sr.name || '').match(/-\d{8}-(\d{2})(\d{2})\d{2}-/) || []).slice(1).join(':');
-        return `<details class="group-row"><summary>${esc(started)} `
+        return `<details class="group-row"><summary><span style="display:inline-flex;gap:2px;margin-right:6px">${dots}</span>${esc(started)} `
           + `<span class="badge ${running ? 'current' : status === 'done' ? 'done' : status === 'cancelled' ? 'stopped' : 'failed'}">${esc(status)}</span> `
           + (verdict ? `<b style="color:${color}">${esc(verdict)}${running ? ' so far' : ''}</b> ` : '')
           + `<span class="run-desc">${hosts}</span></summary>`
