@@ -9128,20 +9128,22 @@ console.log(JSON.stringify(orderDashboardRuns([
             self.assertEqual({"preserved": 0, "continued": 0}, repeated)
             self.assertEqual(2, len(forge.load_manifest(manifest_path)["tasks"]))
 
-    def test_resume_refuses_to_discard_recorded_progress(self) -> None:
+    def test_resume_warns_and_continues_when_recorded_games_are_lost(self) -> None:
+        # Since ea3c5c0 a small gap after stale worker loss is reported, not refused.
         with tempfile.TemporaryDirectory() as tmp:
             run = self.write_resumable_run(Path(tmp) / "runs", "damaged-sprt", done=6, history=8)
             manifest_path = run / "manifest.json"
 
-            with self.assertRaisesRegex(
-                SystemExit,
-                "only 6 of 8 recorded games are recoverable; restart refused",
-            ):
-                forge.prepare_run_resume(manifest_path, forge.load_manifest(manifest_path))
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                result = forge.prepare_run_resume(manifest_path, forge.load_manifest(manifest_path))
 
-            unchanged = forge.load_manifest(manifest_path)
-            self.assertEqual(1, len(unchanged["tasks"]))
-            self.assertTrue(forge.stop_request_path(unchanged).exists())
+            self.assertEqual({"preserved": 6, "continued": 1}, result)
+            self.assertIn("2 of 8 recorded game(s) unrecoverable", stderr.getvalue())
+
+            original, remainder = forge.load_manifest(manifest_path)["tasks"]
+            self.assertEqual(6, original["progress"]["total"])
+            self.assertEqual(4, remainder["progress"]["total"])
 
     def test_resume_refuses_legacy_sprt_with_partial_history(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
