@@ -1860,67 +1860,68 @@ _HTML = r"""<!DOCTYPE html>
         + `</span></div>`;
     }
 
-    function renderSpeedRuns(runs) {
-      // All speed runs share one card and one chart: a line per host and run.
-      if (!runs.length) return '';
-      const shortName = sr => `${String(sr.reference || '').replace(/^enyo_/, '')}→${String(sr.candidate || '').replace(/^enyo_/, '')}`;
-      const series = [];
-      const colors = new Map();  // run|host -> its line's color, so a row's hosts match the chart
-      let xTotal = 1, lines = [], band = null;
-      for (const sr of runs) {
-        const graph = sr.graph || {};
-        lines = graph.lines || lines;
-        xTotal = Math.max(xTotal, Number(graph.x_total) || 1);  // the planned rounds, so the axis does not grow
-        band = graph.band || band;
-        for (const s of graph.series || []) {
-          if (!(s.points || []).length) continue;
-          xTotal = Math.max(xTotal, ...s.points.map(p => Number(p.x) || 1));
-          const color = GRAPH_COLORS[series.length % GRAPH_COLORS.length];
-          colors.set(`${sr.name}|${s.name}`, color);
-          series.push({...s, color, name: runs.length > 1 ? `${s.name} ${shortName(sr)}` : s.name});
-        }
-      }
-      const live = runs.some(sr => ['running', 'starting'].includes(String(sr.status || '')));
+    function renderSpeedRun(sr) {
+      // Laid out like an SPRT run card: a header with timing, badge and result fields that opens
+      // to sections (graph, hosts, report).
       const now = Date.now() / 1000;
-      const rows = runs.map(sr => {
-        const status = String(sr.status || '');
-        const verdict = sr.verdict?.verdict;
-        const color = verdict === 'pass' ? 'var(--grn)' : verdict === 'fail' ? 'var(--red)' : 'var(--yel)';
-        const running = ['running', 'starting'].includes(status);
-        const created = Number(sr.created_epoch) || 0;
-        const ended = Number(sr.finished_epoch) || now;
-        const d = new Date(created * 1000);
-        const clock = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-        const eta = Number(sr.eta_epoch);
-        const timing = [clock, fmtAge(Math.max(0, ended - created))];
-        if (running) timing.push(Number.isFinite(eta) && eta > 0 ? fmtRunEta(Math.max(0, eta - now)) : 'ETA: waiting for hosts');
-        const hostRows = (sr.graph?.series || []).map(s => {
-          const lineColor = colors.get(`${sr.name}|${s.name}`);
-          const dot = lineColor
-            ? `<span class="graph-legend-dot" style="display:inline-block;background:${lineColor}"></span>`
-            : `<span class="graph-legend-dot" style="display:inline-block;border:1px solid var(--dim)" title="nothing timed"></span>`;
-          const [done, planned] = Array.isArray(s.progress) ? s.progress : [0, 0];
-          const hostEta = Number(s.eta_epoch);
-          const etaText = running && ['timing', 'waiting', 'pending'].includes(String(s.state || '')) && Number.isFinite(hostEta) && hostEta > now
-            ? ` · ETA ${fmtEta(hostEta - now)}` : '';
-          return `<div style="margin-left:22px">${dot} <span${lineColor ? ` style="color:${lineColor}"` : ''}>${esc(s.name)}</span>`
-            + ` <span class="run-desc">${planned ? `${done}/${planned} rounds · ` : ''}${esc(s.label || '')}${etaText}</span></div>`;
-        }).join('');
-        return `<details class="group-row"${running ? ' open' : ''}><summary>${esc(timing.join(' · '))} `
-          + `<span class="badge ${running ? 'current' : status === 'done' ? 'done' : status === 'cancelled' ? 'stopped' : 'failed'}">${esc(status)}</span> `
-          + (verdict ? `<b style="color:${color}">${esc(verdict)}${running ? ' so far' : ''}</b>` : '')
-          + `</summary>${hostRows}`
-          + `<div style="margin:4px 0 0 22px"><code>${esc(sr.name)}</code> ${esc(shortName(sr))}${sr.error ? ' — ' + esc(sr.error) : ''}</div>`
-          + `<pre style="margin:4px 0 6px 22px;white-space:pre-wrap;font-size:11px">${esc(sr.report || '')}</pre></details>`;
-      }).join('');
-      const chart = series.length
-        ? `<div class="task-graphs">${speedGraphHtml({title: 'speed gain, %', x_total: xTotal, series, lines, band})}</div>` : '';
-      return `<div class="run ${live ? 'current' : 'done'}">
-        <div class="run-hdr"><div class="run-hdr-top"><span class="run-name">speed</span><span class="run-spacer"></span>
-          <span class="badge ${live ? 'current' : 'done'}">${runs.length} run${runs.length === 1 ? '' : 's'}</span></div>
-          ${chart}
-          <div style="margin:4px 10px 6px">${rows}</div>
+      const status = String(sr.status || '');
+      const running = ['running', 'starting'].includes(status);
+      const state = running ? 'current' : status === 'done' ? 'done' : status === 'cancelled' ? 'stopped' : 'failed';
+      const stateLabel = running ? 'active' : status === 'done' ? 'completed' : status;
+      const rId = rbid(`speed:${sr.name}`);
+      const bodyOpen = resolveOpen(rId, running);
+      const pad = n => String(n).padStart(2, '0');
+      const created = Number(sr.created_epoch) || 0;
+      const d = new Date(created * 1000);
+      const start = `${pad(d.getDate())} ${'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ')[d.getMonth()]} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      const elapsed = fmtAge(Math.max(0, (Number(sr.finished_epoch) || now) - created));
+      const eta = Number(sr.eta_epoch);
+      const etaText = running ? (Number.isFinite(eta) && eta > 0 ? fmtRunEta(Math.max(0, eta - now)) : 'ETA: waiting for hosts') : '';
+      const series = (sr.graph?.series || []).map((s, i) => ({...s, color: GRAPH_COLORS[i % GRAPH_COLORS.length]}));
+      const verdict = sr.verdict?.verdict;
+      const fields = [];
+      if (verdict) fields.push(`verdict=${verdict}${running ? ' so far' : ''}`);
+      for (const s of series) {
+        if (s.mean != null) fields.push(`${s.name}=${Number(s.mean) >= 0 ? '+' : ''}${Number(s.mean).toFixed(2)}%`);
+      }
+      const done = series.reduce((n, s) => n + Number((s.progress || [0, 0])[0]), 0);
+      const planned = series.reduce((n, s) => n + Number((s.progress || [0, 0])[1]), 0);
+      if (planned) fields.push(`rounds=${done}/${planned}`);
+      const desc = `speed: ${sr.reference} vs ${sr.candidate}${sr.subject ? ' — ' + sr.subject : ''}`;
+      const hdr = `
+        <div class="run-hdr-top">
+          <span class="arrow${bodyOpen ? ' open' : ''}" onclick="event.stopPropagation();toggleId('${rId}')">&#9654;</span>
+          <span class="run-name">${esc(sr.name)}</span>
+          <span class="run-timing"><span class="run-start" title="started">${esc(start)}</span>
+          <span class="run-time-separator">·</span><span class="run-elapsed" title="elapsed">${esc(elapsed)}</span>
+          ${etaText ? `<span class="run-time-separator">·</span><span class="run-completion" title="estimated completion">${esc(etaText)}</span>` : ''}</span>
+          <span class="run-spacer"></span>
+          <span class="badge ${state}">${esc(stateLabel)}</span>
         </div>
+        <div class="run-meta"><span class="run-desc">${esc(desc)}</span>${sr.error ? `<span class="run-comment">${esc(sr.error)}</span>` : ''}</div>
+        <div class="run-summary"><span class="run-fields">${fields.map(renderField).join(' &nbsp;')}</span></div>`;
+      const hostRows = series.map(s => {
+        const [hd, hp] = Array.isArray(s.progress) ? s.progress : [0, 0];
+        const hostEta = Number(s.eta_epoch);
+        const hostEtaText = running && ['timing', 'waiting', 'pending'].includes(String(s.state || '')) && Number.isFinite(hostEta) && hostEta > now
+          ? ` · ETA ${fmtEta(hostEta - now)}` : '';
+        const dot = (s.points || []).length
+          ? `<span class="graph-legend-dot" style="display:inline-block;background:${s.color}"></span>`
+          : `<span class="graph-legend-dot" style="display:inline-block;border:1px solid var(--dim)"></span>`;
+        return `<div class="group-row">${dot} <span style="color:${s.color}">${esc(s.name)}</span> `
+          + `<span class="run-desc">${hp ? `${hd}/${hp} rounds · ` : ''}${esc(s.label || '')}${hostEtaText}</span></div>`;
+      }).join('');
+      const sections = [];
+      if (series.some(s => (s.points || []).length)) {
+        sections.push(makeSection(rId, 'graphs', 'graphs', 'dim',
+          `<div class="task-graphs">${speedGraphHtml({...sr.graph, series})}</div>`, running));
+      }
+      sections.push(makeSection(rId, 'hosts', `hosts: <b>${series.length}</b>`, running ? 'yel' : 'dim', hostRows, running));
+      sections.push(makeSection(rId, 'report', 'report', 'dim',
+        `<pre style="margin:4px 0 6px;white-space:pre-wrap;font-size:11px">${esc(sr.report || '')}</pre>`, false));
+      return `<div class="run ${state}${bodyOpen ? ' expanded' : ''}">
+        <div class="run-hdr" onclick="toggleRunHeader(event,'${rId}')">${hdr}</div>
+        <div class="run-body${bodyOpen ? ' open' : ''}" id="${rId}"><div class="run-tree">${sections.join('')}</div></div>
       </div>`;
     }
 
@@ -2323,7 +2324,7 @@ _HTML = r"""<!DOCTYPE html>
       const speedRuns = Array.isArray(statusData.speed_runs) ? statusData.speed_runs : [];
       const parts = [
         ...queuedRuns.map(run => renderRun(run, false)),
-        renderSpeedRuns(speedRuns),
+        ...speedRuns.map(renderSpeedRun),
         ...liveRuns.map(run => renderRun(run, false)),
       ];
       const collapsedFailures = Array.isArray(statusData.collapsed_failures)
