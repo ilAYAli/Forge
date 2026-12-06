@@ -103,6 +103,14 @@ class VerdictTests(unittest.TestCase):
         self.assertEqual(verdict["verdict"], "pass")
         self.assertIsNone(speed.run_verdict({"b": {"state": "skipped", "rounds": []}})["verdict"])
 
+    def test_an_unpinned_host_warns_but_does_not_decide(self) -> None:
+        pinned = {**done_host([0.5, 0.4, 0.6]), "pinned": 5, "platform": "Linux"}
+        mac = {**done_host([2.8, -1.5, -0.5]), "pinned": None, "platform": "Darwin"}
+        verdict = speed.run_verdict({"wrk": pinned, "mbp0": mac})
+        self.assertEqual(verdict["verdict"], "pass")
+        self.assertIn("mbp0 (unpinned) inconsistent, not counted", verdict["detail"])
+        self.assertEqual(speed.run_verdict({"mbp0": mac})["verdict"], "inconsistent")  # nothing else timed
+
     def test_node_mismatch_fails(self) -> None:
         verdict = speed.run_verdict({"a": done_host([0.5]), "b": {"state": "failed", "failure": "node mismatch"}})
         self.assertEqual(verdict["verdict"], "fail")

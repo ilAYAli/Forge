@@ -228,8 +228,31 @@ def estimated_elo(gain: float) -> float:
 
 
 def run_verdict(hosts: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """fail, then inconsistent, then no gain, then pass; skipped and broken hosts do not count."""
-    timed = {name: host for name, host in hosts.items() if host.get("state") == "done"}
+    """fail, then inconsistent, then no gain, then pass; skipped and broken hosts do not count.
+
+    An unpinned host (macOS) is advisory while a pinned host was timed: its
+    result is shown with a warning but does not decide the verdict.
+    """
+    done = {name: host for name, host in hosts.items() if host.get("state") == "done"}
+    pinned = {name: host for name, host in done.items() if not host_advisory(host)}
+    timed = pinned or done
+    warnings = [
+        f"{name} (unpinned) {'inconsistent' if not host_consistent(host) else f'{host_mean_gain(host):+.2f}%'}, not counted"
+        for name, host in sorted(done.items()) if name not in timed
+    ]
+    verdict = _verdict(hosts, timed)
+    if warnings:
+        verdict["warnings"] = warnings
+        verdict["detail"] += "; " + "; ".join(warnings)
+    return verdict
+
+
+def host_advisory(host: dict[str, Any]) -> bool:
+    """Timed without pinning (macOS has no taskset): noisier than the pinned hosts."""
+    return host.get("pinned") is None and bool(host.get("platform"))
+
+
+def _verdict(hosts: dict[str, dict[str, Any]], timed: dict[str, dict[str, Any]]) -> dict[str, Any]:
     mismatched = sorted(name for name, host in hosts.items() if host.get("failure") == "node mismatch")
     if mismatched:
         return {"verdict": "fail", "detail": f"node count differs on {', '.join(mismatched)}"}
