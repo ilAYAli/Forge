@@ -3176,6 +3176,13 @@ def worker_process_status_rows(
     rows.sort(key=lambda row: worker_id_sort_key(str(row["worker_id"])))
     return rows
 
+def live_worker_processes(manifest: dict[str, Any], *, pending: int) -> list[dict[str, Any]]:
+    """Worker processes of this run whose heartbeat is fresh."""
+    return [
+        row for row in worker_process_status_rows(manifest, pending=pending)
+        if row["state"] != "stale"
+    ]
+
 def configured_worker_slots(worker: dict[str, Any]) -> int:
     try:
         return max(0, int(worker.get("slots", 1) or 0))
@@ -5904,6 +5911,9 @@ def _cmd_wait(args: argparse.Namespace) -> int:
             and not stop_requested(manifest)
             and not worker_deploy_launching(summary)
             and not run_launch_stale(summary)
+            # A worker between two tasks holds no claim but is still alive;
+            # redeploying then starts a second setup beside it.
+            and not live_worker_processes(manifest, pending=counts["pending"])
         ):
             run_name = manifest_path.parent.name
             print(f"wait: no active workers with {counts['pending']} pending task(s); redeploying {run_name}", flush=True)
