@@ -787,6 +787,108 @@ forge run-task --manifest runs/my-run/manifest.json --index 0
 `deploy` materializes and starts work. `start` is the normal command because it
 also wires together wait, verify, and merge.
 
+## Security
+
+Forge has no daemon and no authentication of its own: it relies on SSH, in
+both directions.
+
+- **The coordinator logs into every worker.** It does this to set up runs, start
+  and stop workers, update Forge, time engines (`forge speed`) and run
+  `forge sh`. Whoever controls the coordinator controls every worker, so treat it
+  as the most trusted machine in the pool.
+- **Workers log into the coordinator.** They do this to claim tasks, send
+  heartbeats and release tasks, copy inputs, checkpoints and outputs with
+  `rsync`, and ask the coordinator for SPSA iterations. A plain key gives a
+  worker a full shell on the coordinator, so a single compromised worker
+  becomes the whole pool. Restrict worker keys with `forge gate`.
+
+### Restricting worker keys with `forge gate`
+
+Give each worker its own key, and let the coordinator accept that key only
+through `forge gate`. The gate reads the command the key asks to run
+(`SSH_ORIGINAL_COMMAND`) and lets only Forge's worker requests through:
+
+| Request | Allowed |
+|---|---|
+| `forge claim`, `release`, `heartbeat`, `status --json`, `version --json`, `spsa-next`, `spsa-submit` | yes, in the exact form Forge sends; a `--manifest` must be in the runs directory |
+| `forge coordinator-files exists\|cat\|mkdir\|rm` | inside the runs directory and declared paths only |
+| `rsync` | read and write inside the runs directory; read-only for paths a run's manifest declares as task inputs; write-only for the directories of declared outputs and checkpoints. Runs through `rrsync`, so rsync options cannot reach other paths; symlinks are resolved first |
+| the distributed-training barrier (`/tmp/forge-distributed-train-*`) | yes |
+| a shell, any other command, `forge sh`, or a Forge command typed on the worker (dispatch) | no |
+
+The gate needs an `rrsync` that supports `-absolute` (check with `rrsync -h`).
+
+Setting it up for one worker (`worker1`, coordinator `coord`):
+
+```sh
+# 1. On the worker: a key used only for Forge.
+ssh-keygen -t ed25519 -N '' -C forge-worker@worker1 -f ~/.ssh/forge_worker
+```
+
+```
+# 2. At the very TOP of the worker's ~/.ssh/config. ssh offers keys in the
+#    order the config lists them, so a global IdentityFile above this block
+#    would be offered first and bypass the gate.
+Host coord
+    IdentityFile ~/.ssh/forge_worker
+    IdentitiesOnly yes
+
+Host *
+```
+
+```
+# 3. One line in the coordinator's ~/.ssh/authorized_keys.
+#    Use the absolute path to forge.
+restrict,command="/home/me/.local/bin/forge gate --worker worker1 --mode audit" ssh-ed25519 AAAA... forge-worker@worker1
+```
+
+Each decision is appended to `~/.cache/forge/gate.log` on the coordinator, as
+one JSON object per line. Start in `--mode audit`: in audit mode every request
+runs as before, and the log records what enforce mode would refuse. After a few
+runs, check that the log shows no refusals:
+
+```sh
+grep '"allowed": false' ~/.cache/forge/gate.log
+```
+
+Then change `--mode audit` to `--mode enforce` in `authorized_keys`. The
+change takes effect at the next connection.
+
+A stolen worker key can then claim and fail tasks, report wrong results, read
+run files and declared inputs, and write into run directories and declared
+output directories. It cannot open a shell, read or write other files (such as
+`~/.ssh`), forward ports or forward an SSH agent. A worker key also cannot be a
+`ProxyJump` through the coordinator.
+
+The gate protects nothing if the worker also holds a key that the coordinator
+accepts without restriction, such as a personal `~/.ssh/id_rsa` copied to every
+host. Keep personal keys on trusted machines only:
+
+- To log into a worker, use your own machine's key; the worker needs only its
+  `authorized_keys`.
+- To use your key from a worker for one session, log in with `ssh -A`.
+- Give workers read-only Git credentials for the repositories they fetch.
+
+Run `forge` commands on the coordinator, not on a worker. With a gated key, a
+command typed on a worker is refused, because the worker would forward it to
+the coordinator over the same restricted connection.
+
+If you add a new worker-to-coordinator request to Forge, add it to
+`WORKER_SUBCOMMANDS` in `forge_lib/gate.py`. Otherwise enforce mode refuses it.
+
+Cloud workers authenticate with `~/.ssh/forge_cloud`, which `forge cloud` adds
+to `authorized_keys` limited only by source address
+(`from="100.64.0.0/10"`). Pinning that key to `forge gate` as well is
+recommended.
+
+### The web dashboard
+
+`forge web` has no login. Anyone who can reach its port can stop, resume and
+delete runs, and restart the web service. It binds to `127.0.0.1` by default.
+If you bind it to `0.0.0.0` or another address, restrict access with a
+firewall or a private network such as a VPN or tailnet, or reach it through
+`ssh -L 8080:localhost:8080 coord`.
+
 ## Failure Model
 
 - A task is complete only when its `.done.json` and declared outputs exist.
