@@ -10,6 +10,7 @@ runs/
 config.json
 claude.sh
 
-# Local agent instructions
+# Local agent instructions and settings
 AGENTS.md
+.claude/
 *.manifest.cache.pkl
