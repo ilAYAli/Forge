@@ -266,11 +266,7 @@ def fetch_task_checkpoint(coordinator: str, pairs: list[tuple[Path, Path]]) -> i
             elif remote.is_file():
                 fetched += 1
         return fetched
-    listing = " ".join(shlex.quote(str(remote)) for _, remote in pairs)
-    result = run_process_command_with_retries(
-        ["ssh", *SSH_OPTS, host, f"for f in {listing}; do [ -f \"$f\" ] && printf '%s\\n' \"$f\"; done; true"],
-        retries=SSH_TRANSIENT_RETRY_COUNT,
-    )
+    result = run_coordinator_cli(coordinator, ["coordinator-files", "exists", *(str(remote) for _, remote in pairs)])
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or f"failed to list checkpoint files on {host}")
     present = set(result.stdout.splitlines())
@@ -322,8 +318,7 @@ def remove_coordinator_files(coordinator: str, paths: list[Path]) -> None:
         for path in paths:
             path.unlink(missing_ok=True)
         return
-    quoted = " ".join(shlex.quote(str(path)) for path in paths)
-    run_process_command_with_retries(["ssh", *SSH_OPTS, host, f"rm -f {quoted}"], retries=SSH_TRANSIENT_RETRY_COUNT)
+    run_coordinator_cli(coordinator, ["coordinator-files", "rm", *(str(path) for path in paths)])
 
 def format_command(manifest: dict[str, Any], task: dict[str, Any]) -> str:
     outputs = task_outputs(task, manifest)
@@ -1107,12 +1102,18 @@ def parse_coordinator(value: str) -> tuple[str | None, str]:
 def shell_join(args: list[str]) -> str:
     return " ".join(shlex.quote(item) for item in args)
 
-def remote_forge_command(args: list[str]) -> str:
-    quoted_args = shell_join(args)
+def remote_forge_command_prefix() -> str:
+    # The coordinator's gate (forge_lib/gate.py) recognizes worker requests by this prefix.
     return (
         "command -v forge >/dev/null 2>&1 || "
         "{ echo 'forge not found in PATH on coordinator' >&2; exit 127; }; "
-        f"exec forge {quoted_args}"
+        "exec forge "
+    )
+
+def remote_forge_command(args: list[str]) -> str:
+    quoted_args = shell_join(args)
+    return (
+        f"{remote_forge_command_prefix()}{quoted_args}"
     )
 
 def run_coordinator_cli(coordinator: str, args: list[str]) -> subprocess.CompletedProcess[str]:
@@ -1132,15 +1133,7 @@ def run_coordinator_cli(coordinator: str, args: list[str]) -> subprocess.Complet
 def load_coordinator_manifest(coordinator: str) -> dict[str, Any]:
     host, manifest_path = parse_coordinator(coordinator)
     if host:
-        code = (
-            "from pathlib import Path; "
-            "import sys; "
-            "sys.stdout.write(Path(sys.argv[1]).read_text(encoding='utf-8'))"
-        )
-        result = run_process_command_with_retries(
-            ["ssh", *SSH_OPTS, host, shell_join(["python3", "-c", code, manifest_path])],
-            retries=SSH_TRANSIENT_RETRY_COUNT,
-        )
+        result = run_coordinator_cli(coordinator, ["coordinator-files", "cat", manifest_path])
         if result.returncode != 0:
             detail = result.stderr.strip() or result.stdout.strip() or "coordinator manifest load failed"
             raise SystemExit(detail)
@@ -1474,12 +1467,8 @@ def sync_files_to_coordinator(coordinator: str, transfers: list[tuple[Path, Path
                 shutil.copy2(local, remote)
         return
 
-    parents = {str(remote.parent) for _, remote in transfers}
-    quoted_parents = " ".join(shlex.quote(p) for p in sorted(parents))
-    mkdir_result = run_process_command_with_retries(
-        ["ssh", *SSH_OPTS, host, f"mkdir -p {quoted_parents}"],
-        retries=SSH_TRANSIENT_RETRY_COUNT,
-    )
+    parents = sorted({str(remote.parent) for _, remote in transfers})
+    mkdir_result = run_coordinator_cli(coordinator, ["coordinator-files", "mkdir", *parents])
     if mkdir_result.returncode != 0:
         raise RuntimeError(
             mkdir_result.stderr.strip() or f"failed to create remote output dirs on {host}"

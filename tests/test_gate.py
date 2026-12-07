@@ -1,0 +1,238 @@
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from forge_lib import gate, tasks  # noqa: E402
+from forge_lib.tasks import remote_forge_command  # noqa: E402
+
+
+class GateTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(os.path.realpath(self.tmp.name))
+        self.runs = self.root / "runs"
+        self.data = self.root / "data"
+        self.outside = self.root / "results"
+        run = self.runs / "sprt-a"
+        (run / "outputs").mkdir(parents=True)
+        self.data.mkdir()
+        self.outside.mkdir()
+        (self.root / "secret").mkdir()
+        # A symlinked path to the runs directory, like ~/code/chess/forge -> ~/sync/... on pwa-llm.
+        (self.root / "alias").symlink_to(self.root)
+        self.manifest = run / "manifest.json"
+        self.manifest.write_text(json.dumps({
+            "name": "sprt-a",
+            "tasks": [{
+                "id": "t0",
+                "command": "true",
+                "inputs": [{"source": str(self.data), "path": "~/inputs/x", "tree": "file-set"}],
+                "outputs": [str(self.outside / "t0.bin")],
+            }],
+        }), encoding="utf-8")
+        self.env = mock.patch.dict(os.environ, {
+            "FORGE_RUNS_DIR": str(self.runs),
+            "FORGE_CACHE_DIR": str(self.root / "cache"),
+        })
+        self.env.start()
+
+    def tearDown(self) -> None:
+        self.env.stop()
+        self.tmp.cleanup()
+
+
+class DecideTests(GateTestCase):
+    def forge(self, *args: str) -> gate.Decision:
+        return gate.decide(remote_forge_command(list(args)))
+
+    def test_worker_protocol_commands_pass(self) -> None:
+        manifest = str(self.manifest)
+        for args in (
+            ["claim", "--manifest", manifest, "--worker", "w", "--json"],
+            ["release", "--manifest", manifest, "--task", "t0"],
+            ["heartbeat", "--manifest", manifest, "--worker", "w", "--json"],
+            ["status", manifest, "--json", "--no-color"],
+            ["version", "--json"],
+            ["spsa-next", "--manifest", manifest, "--shard-index", "0"],
+            ["coordinator-files", "cat", manifest],
+        ):
+            decision = self.forge(*args)
+            self.assertTrue(decision.allowed, (args, decision.reason))
+            self.assertEqual(args, decision.argv[2:])
+
+    def test_other_forge_commands_are_refused(self) -> None:
+        for args in (["sh", "id"], ["del", "sprt-a", "--force"], ["status"], ["worker", "set", "pwa-wrk:0"]):
+            self.assertFalse(self.forge(*args).allowed, args)
+
+    def test_manifest_outside_the_runs_directory_is_refused(self) -> None:
+        decision = self.forge("claim", "--manifest", str(self.root / "secret" / "m.json"), "--json")
+        self.assertFalse(decision.allowed)
+
+    def test_dispatch_and_shells_are_refused(self) -> None:
+        for command in (
+            "env FORGE_COORDINATOR_DISPATCH=1 forge 'ls -l ~/assets'",
+            "",
+            "bash -i",
+            "cat ~/.ssh/id_rsa",
+            remote_forge_command(["version"]) + "; cat ~/.ssh/id_rsa",
+            "command -v forge >/dev/null 2>&1 || true; exec forge version",
+        ):
+            self.assertFalse(gate.decide(command).allowed, command)
+
+    def test_rsync_reads_and_writes_inside_the_runs_directory(self) -> None:
+        output = self.runs / "sprt-a" / "outputs" / "t0.json"
+        write = gate.decide(f"rsync --server -logDtpre.iLsfxCIvu . {output}")
+        self.assertTrue(write.allowed, write.reason)
+        self.assertEqual(["rrsync", "-wo", "-absolute", "-no-del", "-no-lock", str(self.runs)], write.argv)
+        read = gate.decide(f"rsync --server --sender -logDtpre.iLsfxCIvu . {output}")
+        self.assertTrue(read.allowed, read.reason)
+        self.assertEqual("-ro", read.argv[1])
+
+    def test_rsync_paths_are_rewritten_to_real_paths(self) -> None:
+        alias = self.root / "alias" / "runs" / "sprt-a" / "outputs"
+        decision = gate.decide(f"rsync --server -logDtpre.iLsfxCIvu . {alias}/")
+        self.assertTrue(decision.allowed, decision.reason)
+        rewritten = shlex.split(decision.env["SSH_ORIGINAL_COMMAND"])
+        self.assertEqual(f"{self.runs}/sprt-a/outputs/", rewritten[-1])
+
+    def test_rsync_declared_inputs_are_read_only_and_outputs_write_only(self) -> None:
+        self.assertTrue(gate.decide(f"rsync --server --sender -logDtpre . {self.data}/").allowed)
+        self.assertFalse(gate.decide(f"rsync --server -logDtpre . {self.data}/x").allowed)
+        self.assertTrue(gate.decide(f"rsync --server -logDtpre . {self.outside}/t0.bin").allowed)
+        self.assertFalse(gate.decide(f"rsync --server --sender -logDtpre . {self.outside}/t0.bin").allowed)
+
+    def test_rsync_outside_allowed_paths_is_refused(self) -> None:
+        for path in (
+            str(self.root / "secret" / "x"),
+            str(Path.home() / ".ssh" / "authorized_keys"),
+            f"{self.runs}/../secret/x",
+            "relative/path",
+        ):
+            for sender in ("", "--sender "):
+                command = f"rsync --server {sender}-logDtpre . {path}"
+                self.assertFalse(gate.decide(command).allowed, command)
+
+    def test_barrier_commands_pass_and_variants_do_not(self) -> None:
+        barrier = "/tmp/forge-distributed-train-train-1"
+        self.assertTrue(gate.decide(f"mkdir -p {barrier}; touch {barrier}/pwa-hak.ready").allowed)
+        self.assertTrue(gate.decide(f"find {barrier} -maxdepth 1 -type f | wc -l").allowed)
+        self.assertFalse(gate.decide(f"mkdir -p {barrier}; touch {barrier}/x.ready; id").allowed)
+        self.assertFalse(gate.decide("find / -maxdepth 1 -type f | wc -l").allowed)
+
+    def test_roots_cache_follows_manifest_changes(self) -> None:
+        self.assertTrue(gate.decide(f"rsync --server -logDtpre . {self.outside}/t0.bin").allowed)
+        other = self.root / "other"
+        other.mkdir()
+        manifest = json.loads(self.manifest.read_text())
+        manifest["tasks"][0]["outputs"] = [str(other / "t0.bin")]
+        self.manifest.write_text(json.dumps(manifest) + " ")
+        self.assertTrue(gate.decide(f"rsync --server -logDtpre . {other}/t0.bin").allowed)
+        self.assertFalse(gate.decide(f"rsync --server -logDtpre . {self.outside}/t0.bin").allowed)
+
+
+class GateCommandTests(GateTestCase):
+    def run_gate(self, mode: str, command: str) -> subprocess.CompletedProcess[str]:
+        env = {**os.environ, "SSH_ORIGINAL_COMMAND": command}
+        return subprocess.run(
+            [sys.executable, str(Path(__file__).resolve().parents[1] / "forge.py"), "gate", "--worker", "w", "--mode", mode],
+            env=env, capture_output=True, text=True, check=False,
+        )
+
+    def log(self) -> list[dict]:
+        path = self.root / "cache" / "gate.log"
+        return [json.loads(line) for line in path.read_text().splitlines()]
+
+    def test_enforce_refuses_and_logs(self) -> None:
+        result = self.run_gate("enforce", "echo pwned")
+        self.assertEqual(1, result.returncode)
+        self.assertNotIn("pwned", result.stdout)
+        self.assertIn("refused", result.stderr)
+        self.assertFalse(self.log()[-1]["allowed"])
+
+    def test_audit_runs_the_request_and_logs_the_decision(self) -> None:
+        result = self.run_gate("audit", "echo ran")
+        self.assertEqual(0, result.returncode)
+        self.assertEqual("ran", result.stdout.strip())
+        entry = self.log()[-1]
+        self.assertEqual(("audit", False, "shell"), (entry["mode"], entry["allowed"], entry["kind"]))
+
+    def test_enforce_runs_an_allowed_forge_command(self) -> None:
+        result = self.run_gate("enforce", remote_forge_command(["coordinator-files", "exists", str(self.manifest)]))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(str(self.manifest), result.stdout.strip())
+
+
+class CoordinatorFilesTests(GateTestCase):
+    def files(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(Path(__file__).resolve().parents[1] / "forge.py"), "coordinator-files", *args],
+            capture_output=True, text=True, check=False,
+        )
+
+    def test_operations_inside_the_runs_directory(self) -> None:
+        target = self.runs / "sprt-a" / "outputs" / "deep" / "dir"
+        self.assertEqual(0, self.files("mkdir", str(target)).returncode)
+        self.assertTrue(target.is_dir())
+        marker = target / "f"
+        marker.write_text("x")
+        exists = self.files("exists", str(marker), str(target / "missing"))
+        self.assertEqual([str(marker)], exists.stdout.splitlines())
+        self.assertEqual("x", self.files("cat", str(marker)).stdout)
+        self.assertEqual(0, self.files("rm", str(marker)).returncode)
+        self.assertFalse(marker.exists())
+
+    def test_operations_outside_are_refused(self) -> None:
+        secret = self.root / "secret" / "f"
+        secret.write_text("s")
+        for args in (("cat", str(secret)), ("rm", str(secret)), ("mkdir", str(self.root / "secret" / "d")), ("rm", str(self.data / "x"))):
+            result = self.files(*args)
+            self.assertEqual(1, result.returncode, args)
+        self.assertTrue(secret.exists())
+
+
+class WorkerSideTests(unittest.TestCase):
+    """The worker's file operations on a remote coordinator go through forge coordinator-files."""
+
+    def test_remote_file_operations_use_coordinator_files(self) -> None:
+        calls = []
+
+        def fake_cli(coordinator, args):
+            calls.append(args)
+            stdout = "{}" if args[1] == "cat" else ""
+            return subprocess.CompletedProcess(args, 0, stdout=stdout, stderr="")
+
+        with (
+            mock.patch("forge_lib.tasks.run_coordinator_cli", side_effect=fake_cli),
+            mock.patch("forge_lib.tasks.run_process_command_with_retries",
+                       return_value=subprocess.CompletedProcess([], 0, "", "")) as raw,
+        ):
+            tasks.load_coordinator_manifest("pwa-llm:/r/run/manifest.json")
+            tasks.remove_coordinator_files("pwa-llm:/r/run/manifest.json", [Path("/r/run/a")])
+            tasks.fetch_task_checkpoint("pwa-llm:/r/run/manifest.json", [(Path("/tmp/x"), Path("/r/run/b"))])
+            with tempfile.NamedTemporaryFile() as local:
+                tasks.sync_files_to_coordinator("pwa-llm:/r/run/manifest.json", [(Path(local.name), Path("/r/run/out/c"))])
+
+        self.assertEqual(
+            [["coordinator-files", "cat", "/r/run/manifest.json"],
+             ["coordinator-files", "rm", "/r/run/a"],
+             ["coordinator-files", "exists", "/r/run/b"],
+             ["coordinator-files", "mkdir", "/r/run/out"]],
+            calls,
+        )
+        # What still goes over plain ssh is rsync only.
+        for call in raw.call_args_list:
+            self.assertEqual("rsync", call.args[0][0])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -23,6 +23,8 @@ from .templates import load_template, template_arg_names, template_path, worker_
 
 LOCAL_WORKER_COMMANDS = {
     "claim",
+    "coordinator-files",
+    "gate",
     "heartbeat",
     "release",
     "run-task",

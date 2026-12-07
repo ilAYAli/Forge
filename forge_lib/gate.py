@@ -1,0 +1,377 @@
+"""The coordinator's gate for worker SSH keys.
+
+A worker's key in the coordinator's ~/.ssh/authorized_keys is pinned to
+
+    restrict,command="<forge> gate --worker NAME --mode audit|enforce" <key>
+
+so whatever the worker asks to run arrives here in SSH_ORIGINAL_COMMAND and
+only Forge's worker protocol gets through:
+
+* ``forge`` worker subcommands (claim, release, heartbeat, status --json, ...),
+  sent in the exact form ``remote_forge_command`` builds;
+* ``rsync`` inside the runs directory, or inside a path a run's manifest
+  declares (task inputs to read, output directories to write), run through
+  rrsync so rsync's own options cannot reach outside it;
+* the distributed-training launch barrier under /tmp.
+
+Everything else, including a shell and ``forge`` commands typed on a worker
+(coordinator dispatch, ``forge sh``), is refused. In audit mode nothing is
+refused: every request runs as before and the would-be decision is logged, so
+the rules can be checked against real traffic before they are enforced.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shlex
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .config import cache_dir
+from .core import expand_path, runs_dir, script_path
+
+# Subcommands a worker's task loop sends to the coordinator.
+WORKER_SUBCOMMANDS = {
+    "claim",
+    "release",
+    "heartbeat",
+    "status",
+    "version",
+    "spsa-next",
+    "spsa-submit",
+    "coordinator-files",
+}
+
+BARRIER_DIR = r"/tmp/forge-distributed-train-[A-Za-z0-9._+-]+"
+BARRIER_COMMANDS = (
+    re.compile(rf"mkdir -p ({BARRIER_DIR}); touch \1/[A-Za-z0-9._-]+\.ready"),
+    re.compile(rf"find {BARRIER_DIR} -maxdepth 1 -type f \| wc -l"),
+)
+
+LOG_NAME = "gate.log"
+ROOTS_CACHE_NAME = "gate-roots.json"
+
+
+@dataclass
+class Decision:
+    allowed: bool
+    kind: str
+    reason: str
+    # How enforce mode runs an allowed request.
+    argv: list[str] = field(default_factory=list)
+    env: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class Roots:
+    read: list[str]
+    write: list[str]
+
+
+def real_path(value: str) -> str:
+    """The real path of ``value``, resolving symlinks in the part that exists."""
+    return os.path.realpath(os.path.normpath(value))
+
+
+def under(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip("/") + "/")
+
+
+def _manifest_paths(runs: Path) -> list[Path]:
+    return sorted(runs.glob("*/manifest.json"))
+
+
+def _fingerprint(paths: list[Path]) -> list[list[Any]]:
+    result = []
+    for path in paths:
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        result.append([str(path), stat.st_mtime_ns, stat.st_size])
+    return result
+
+
+def declared_roots(runs: Path) -> Roots:
+    """Paths outside the runs directory that a run's manifest declares.
+
+    Task inputs are readable and the directories of task outputs and
+    checkpoints are writable. Cached by the manifests' size and mtime.
+    """
+    manifests = _manifest_paths(runs)
+    fingerprint = _fingerprint(manifests)
+    cache = cache_dir() / ROOTS_CACHE_NAME
+    try:
+        cached = json.loads(cache.read_text(encoding="utf-8"))
+        if cached.get("fingerprint") == fingerprint:
+            return Roots(read=list(cached["read"]), write=list(cached["write"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+
+    from .tasks import task_checkpoint_paths, task_outputs
+
+    runs_real = real_path(str(runs))
+    read: set[str] = set()
+    write: set[str] = set()
+    for path in manifests:
+        try:
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for task in manifest.get("tasks") or []:
+            if not isinstance(task, dict):
+                continue
+            for item in task.get("inputs") or []:
+                if not isinstance(item, dict):
+                    continue
+                for key in ("source", "inventory_source", "path"):
+                    value = str(item.get(key) or "")
+                    if value:
+                        read.add(real_path(str(expand_path(value))))
+            try:
+                outputs = [*task_outputs(task, manifest), *task_checkpoint_paths(task, manifest)]
+            except (SystemExit, Exception):
+                outputs = []
+            for output in outputs:
+                write.add(real_path(str(output.parent)))
+    roots = Roots(
+        read=sorted(p for p in read if not under(p, runs_real) and p != "/"),
+        write=sorted(p for p in write if not under(p, runs_real) and p != "/"),
+    )
+    try:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps({"fingerprint": fingerprint, "read": roots.read, "write": roots.write}), encoding="utf-8")
+    except OSError:
+        pass
+    return roots
+
+
+def allowed_roots(runs: Path | None = None) -> Roots:
+    runs = runs or runs_dir()
+    runs_real = real_path(str(runs))
+    extra = declared_roots(runs)
+    return Roots(read=[runs_real, *extra.read], write=[runs_real, *extra.write])
+
+
+def root_for(path: str, roots: list[str]) -> str | None:
+    """The longest allowed root holding ``path``, judged by its real path."""
+    if ".." in Path(path).parts:
+        return None
+    resolved = real_path(path)
+    best = None
+    for root in roots:
+        if under(resolved, root) and (best is None or len(root) > len(best)):
+            best = root
+    return best
+
+
+def check_paths(paths: list[str], *, write: bool, roots: Roots | None = None) -> str | None:
+    """None if every path is allowed; otherwise the first refused path."""
+    roots = roots or allowed_roots()
+    allowed = roots.write if write else roots.read
+    for path in paths:
+        if not os.path.isabs(path) or root_for(path, allowed) is None:
+            return path
+    return None
+
+
+def _forge_args(command: str) -> list[str] | None:
+    from .tasks import remote_forge_command_prefix
+
+    prefix = remote_forge_command_prefix()
+    if not command.startswith(prefix):
+        return None
+    try:
+        return shlex.split(command[len(prefix):])
+    except ValueError:
+        return None
+
+
+def _option(args: list[str], name: str) -> str | None:
+    for index, item in enumerate(args):
+        if item == name and index + 1 < len(args):
+            return args[index + 1]
+        if item.startswith(name + "="):
+            return item.split("=", 1)[1]
+    return None
+
+
+def decide_forge(args: list[str], roots: Roots) -> Decision:
+    if not args:
+        return Decision(False, "forge", "no subcommand")
+    sub = args[0]
+    if sub not in WORKER_SUBCOMMANDS:
+        return Decision(False, "forge", f"forge {sub} is not a worker command")
+    if sub == "status" and "--json" not in args:
+        return Decision(False, "forge", "forge status is allowed only with --json")
+    manifest = _option(args, "--manifest")
+    if manifest is not None and check_paths([manifest], write=False, roots=roots) is not None:
+        return Decision(False, "forge", f"manifest outside the runs directory: {manifest}")
+    argv = [sys.executable, str(script_path()), *args]
+    return Decision(True, "forge", f"forge {sub}", argv=argv)
+
+
+def decide_rsync(argv: list[str], command: str, roots: Roots) -> Decision:
+    if len(argv) < 3 or argv[1] != "--server":
+        return Decision(False, "rsync", "not an rsync server command")
+    sender = "--sender" in argv
+    try:
+        dot = argv.index(".", 2)
+    except ValueError:
+        return Decision(False, "rsync", "no path arguments")
+    paths = argv[dot + 1:]
+    if not paths:
+        return Decision(False, "rsync", "no path arguments")
+    allowed = roots.read if sender else roots.write
+    chosen = None
+    rewritten = []
+    for path in paths:
+        if not os.path.isabs(path):
+            return Decision(False, "rsync", f"relative path {path}")
+        root = root_for(path, allowed)
+        if root is None:
+            return Decision(False, "rsync", f"{'read' if sender else 'write'} outside allowed paths: {path}")
+        if chosen is not None and root != chosen:
+            return Decision(False, "rsync", "paths under different roots")
+        chosen = root
+        resolved = real_path(path)
+        rewritten.append(resolved + ("/" if path.endswith("/") and not resolved.endswith("/") else ""))
+    assert chosen is not None
+    original = " ".join(shlex.quote(item) for item in [*argv[: dot + 1], *rewritten])
+    rrsync = ["rrsync", "-ro" if sender else "-wo", "-absolute", "-no-del", "-no-lock", chosen]
+    return Decision(
+        True,
+        "rsync",
+        f"rsync {'read' if sender else 'write'} under {chosen}",
+        argv=rrsync,
+        env={"SSH_ORIGINAL_COMMAND": original},
+    )
+
+
+def decide(command: str, roots: Roots | None = None) -> Decision:
+    command = command.strip()
+    if not command:
+        return Decision(False, "shell", "interactive login")
+    if command.startswith("env ") and "FORGE_COORDINATOR_DISPATCH=1" in command:
+        return Decision(False, "dispatch", "commands typed on a worker are not accepted from worker keys")
+    for pattern in BARRIER_COMMANDS:
+        if pattern.fullmatch(command):
+            return Decision(True, "barrier", "distributed-training barrier", argv=["/bin/sh", "-c", command])
+    roots = roots or allowed_roots()
+    args = _forge_args(command)
+    if args is not None:
+        return decide_forge(args, roots)
+    try:
+        argv = shlex.split(command)
+    except ValueError:
+        return Decision(False, "shell", "unparsable command")
+    if argv and argv[0] == "rsync":
+        return decide_rsync(argv, command, roots)
+    return Decision(False, "shell", f"not a Forge worker request: {argv[0] if argv else command}")
+
+
+def log_decision(worker: str, mode: str, command: str, decision: Decision, error: str | None = None) -> None:
+    record = {
+        "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "worker": worker,
+        "mode": mode,
+        "allowed": decision.allowed,
+        "kind": decision.kind,
+        "reason": decision.reason,
+        "command": command[:600],
+    }
+    if error:
+        record["error"] = error
+    try:
+        path = cache_dir() / LOG_NAME
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, sort_keys=True) + "\n")
+    except OSError:
+        pass
+
+
+def cmd_gate(args: argparse.Namespace) -> int:
+    command = os.environ.get("SSH_ORIGINAL_COMMAND", "")
+    worker = str(args.worker)
+    mode = str(args.mode)
+    try:
+        decision = decide(command)
+        error = None
+    except Exception as exc:  # The gate must never crash open in enforce mode.
+        decision = Decision(False, "error", "gate error")
+        error = f"{type(exc).__name__}: {exc}"
+    log_decision(worker, mode, command, decision, error)
+    if mode == "audit":
+        # Run exactly what was asked, as before the gate existed.
+        if not command.strip():
+            print("forge gate: no interactive logins with a worker key", file=sys.stderr)
+            return 1
+        os.execv("/bin/sh", ["/bin/sh", "-c", command])
+    if not decision.allowed:
+        print(f"forge gate: refused ({decision.reason})", file=sys.stderr)
+        return 1
+    env = {**os.environ, **decision.env}
+    os.execvpe(decision.argv[0], decision.argv, env)
+    return 1  # not reached
+
+
+FILE_OPS = {"exists": False, "cat": False, "mkdir": True, "rm": True}
+
+
+def cmd_coordinator_files(args: argparse.Namespace) -> int:
+    """File operations a worker needs on the coordinator, limited to the gate's paths."""
+    op = str(args.op)
+    paths = [str(path) for path in args.paths]
+    refused = check_paths(paths, write=FILE_OPS[op])
+    if refused is not None:
+        print(f"coordinator-files: {op} refused outside the runs directory and declared paths: {refused}", file=sys.stderr)
+        return 1
+    if op == "exists":
+        for path in paths:
+            if Path(path).is_file():
+                print(path)
+    elif op == "cat":
+        if len(paths) != 1:
+            print("coordinator-files: cat takes one path", file=sys.stderr)
+            return 1
+        sys.stdout.write(Path(paths[0]).read_text(encoding="utf-8"))
+    elif op == "mkdir":
+        for path in paths:
+            Path(path).mkdir(parents=True, exist_ok=True)
+    elif op == "rm":
+        for path in paths:
+            Path(path).unlink(missing_ok=True)
+    return 0
+
+
+def add_gate_parser(sub: Any, formatter: Any) -> None:
+    gate = sub.add_parser(
+        "gate",
+        help="Coordinator side of a restricted worker SSH key (used from authorized_keys).",
+        formatter_class=formatter,
+        description=(
+            "Checks the command a worker's SSH key asks to run (SSH_ORIGINAL_COMMAND) and lets "
+            "only Forge's worker protocol through. Meant for the coordinator's authorized_keys:\n\n"
+            "  restrict,command=\"~/.local/bin/forge gate --worker pwa-wrk --mode enforce\" ssh-ed25519 ...\n\n"
+            f"Every decision is appended to ~/.cache/forge/{LOG_NAME}. --mode audit runs every "
+            "request as before and only logs what enforce mode would refuse."
+        ),
+    )
+    gate.add_argument("--worker", required=True, help="The worker this key belongs to (for the log).")
+    gate.add_argument("--mode", choices=("audit", "enforce"), default="enforce")
+    gate.set_defaults(func=cmd_gate)
+
+    files = sub.add_parser(
+        "coordinator-files",
+        help="File operations workers run on the coordinator (inside the runs directory).",
+        formatter_class=formatter,
+    )
+    files.add_argument("op", choices=sorted(FILE_OPS))
+    files.add_argument("paths", nargs="+")
+    files.set_defaults(func=cmd_coordinator_files)

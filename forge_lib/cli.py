@@ -14,6 +14,7 @@ from .shell import *
 from .spsa import *
 from .reports import *
 from .speed import add_speed_parsers
+from .gate import add_gate_parser
 
 try:
     from .web import cmd_web
@@ -88,6 +89,8 @@ COMMAND_GROUPS = [
 ]
 
 RESERVED_COMMANDS = {
+    "gate",
+    "coordinator-files",
     "add",
     "list",
     "spsa-next",
@@ -386,6 +389,7 @@ def build_parser() -> argparse.ArgumentParser:
     spsa_worker.set_defaults(func=cmd_spsa_worker)
 
     add_speed_parsers(sub, ForgeHelpFormatter)
+    add_gate_parser(sub, ForgeHelpFormatter)
 
     shell = sub.add_parser(
         "sh",
