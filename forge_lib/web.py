@@ -1567,6 +1567,49 @@ _HTML = r"""<!DOCTYPE html>
       setGraphReadoutText(el, text);
     }
 
+    // Speed graph hover: the nearest round under the mouse, every host's gain at that round,
+    // shown the way the SPRT graphs show it (crosshair line plus a readout above it).
+    function setSpeedGraphReadout(el, event) {
+      let series;
+      try {
+        series = JSON.parse(el.getAttribute('data-series') || '[]');
+      } catch {
+        return;
+      }
+      const svg = el.closest('svg');
+      const box = svg?.getBoundingClientRect?.();
+      if (!box || box.width <= 0) return;
+      const w = Number(el.getAttribute('data-graph-width')) || GRAPH_W;
+      const pad = Number(el.getAttribute('data-pad')) || 0;
+      const xTotal = Math.max(1, Number(el.getAttribute('data-x-total')) || 1);
+      const X = x => pad + (xTotal > 1 ? (Number(x) - 1) / (xTotal - 1) : 0) * (w - 2 * pad);
+      const rounds = [...new Set(series.flatMap(s => (s.points || []).map(p => Number(p.x))))].filter(Number.isFinite);
+      if (!rounds.length) return;
+      const viewX = Math.max(0, Math.min(w, ((event.clientX - box.left) / box.width) * w));
+      const round = rounds.reduce((best, r) => Math.abs(X(r) - viewX) < Math.abs(X(best) - viewX) ? r : best, rounds[0]);
+      const values = series.map(s => {
+        const point = (s.points || []).find(p => Number(p.x) === round);
+        if (!point) return '';
+        const y = Number(point.y);
+        return `${s.name} ${y >= 0 ? '+' : ''}${y.toFixed(2)}%`;
+      }).filter(Boolean);
+      const text = `round ${round} · ${values.join(' · ')}`;
+      const x = X(round);
+      const vLine = svg.querySelector('.graph-crosshair-v');
+      if (vLine) {
+        vLine.setAttribute('x1', x.toFixed(1));
+        vLine.setAttribute('x2', x.toFixed(1));
+      }
+      const label = el.closest('.graph-plot')?.querySelector?.('.graph-crosshair-readout');
+      if (label) {
+        label.textContent = text;
+        const px = x / w * box.width;
+        const width = label.getBoundingClientRect?.().width || 0;
+        label.style.left = `${Math.max(width / 2 + 2, Math.min(box.width - width / 2 - 2, px))}px`;
+        label.style.top = '4px';
+      }
+    }
+
     function graphCombinedHoverZones(series, xUnit, w, h, xTotal) {
       const payload = attrEsc(JSON.stringify(series.map(s => ({
         name: s.name,
@@ -1850,6 +1893,7 @@ _HTML = r"""<!DOCTYPE html>
       const yTicks = [yMax, 0, ...lines.filter(l => Number(l.y) !== 0).map(l => Number(l.y)), yMin]
         .filter((v, i, all) => all.slice(0, i).every(o => Math.abs(Y(o) - Y(v)) >= 14))
         .map(v => `<span${v === 0 ? ' class="zero"' : ''} style="position:absolute;right:0;top:${(Y(v) / h * 100).toFixed(2)}%;transform:translateY(-50%)">${esc(fmtGraphNumber(Math.round(v * 100) / 100))}%</span>`).join('');
+      const hoverPayload = attrEsc(JSON.stringify(series.map(s => ({name: s.name, points: s.points || []}))));
       const legend = series.map(s =>
         `<span class="graph-legend-item"><span class="graph-legend-dot" style="background:${s.color}"></span>`
         + `<span class="graph-legend-name">${esc(s.name)}</span>`
@@ -1859,10 +1903,13 @@ _HTML = r"""<!DOCTYPE html>
         + `<div class="graph-row">`
         + `<span class="graph-axis" style="height:${h}px;position:relative;padding:0">${yTicks}</span>`
         + `<span class="graph-plot" style="height:${h + 22}px">`
-        + `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" style="height:${h}px" aria-label="${attrEsc(graph?.title || 'speed gain, %')}">`
+        + `<svg class="graph-live-hover" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" style="height:${h}px" aria-label="${attrEsc(graph?.title || 'speed gain, %')}">`
         + parts.join('')
+        + `<g class="graph-crosshair"><line class="graph-crosshair-line graph-crosshair-v" x1="0" y1="0" x2="0" y2="${h}"></line></g>`
+        + `<rect class="graph-hit" x="0" y="0" width="${w}" height="${h}" data-graph-width="${w}" data-pad="${pad}" data-x-total="${xTotal}" data-series="${hoverPayload}" onmouseenter="setSpeedGraphReadout(this,event)" onmousemove="setSpeedGraphReadout(this,event)" onmouseleave="clearGraphReadout(this)"></rect>`
         + `</svg>`
         + `<span class="graph-x-axis" style="position:relative;display:block">${ticks}</span>`
+        + `<span class="graph-crosshair-readout"></span>`
         + `</span></div></div>`;
     }
 
