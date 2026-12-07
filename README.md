@@ -798,9 +798,11 @@ both directions.
   as the most trusted machine in the pool.
 - **Workers log into the coordinator.** They do this to claim tasks, send
   heartbeats and release tasks, copy inputs, checkpoints and outputs with
-  `rsync`, and ask the coordinator for SPSA iterations. A plain key gives a
-  worker a full shell on the coordinator, so a single compromised worker
-  becomes the whole pool. Restrict worker keys with `forge gate`.
+  `rsync`, and ask the coordinator for SPSA iterations. Out of the box, Forge
+  just uses whatever key the worker has. If the coordinator accepts that key
+  without restriction, the worker gets a full shell there, and a single
+  compromised worker becomes the whole pool. Set up `forge gate` (below) so
+  that worker keys can make only these requests.
 
 ### Restricting worker keys with `forge gate`
 
@@ -814,6 +816,7 @@ through `forge gate`. The gate reads the command the key asks to run
 | `forge coordinator-files exists\|cat\|mkdir\|rm` | inside the runs directory and declared paths only |
 | `rsync` | read and write inside the runs directory; read-only for paths a run's manifest declares as task inputs; write-only for the directories of declared outputs and checkpoints. Runs through `rrsync`, so rsync options cannot reach other paths; symlinks are resolved first |
 | the distributed-training barrier (`/tmp/forge-distributed-train-*`) | yes |
+| `git-upload-pack` (a Git fetch) | read-only, for repositories under the directories listed in `gate_git_fetch` in the coordinator's `config.yml`; Git pushes are refused |
 | a shell, any other command, `forge sh`, or a Forge command typed on the worker (dispatch) | no |
 
 The gate needs an `rrsync` that supports `-absolute` (check with `rrsync -h`).
@@ -840,6 +843,14 @@ Host *
 # 3. One line in the coordinator's ~/.ssh/authorized_keys.
 #    Use the absolute path to forge.
 restrict,command="/home/me/.local/bin/forge gate --worker worker1 --mode audit" ssh-ed25519 AAAA... forge-worker@worker1
+```
+
+If workers fetch Git commits from the coordinator's own checkouts, list those
+directories in the coordinator's config:
+
+```
+gate_git_fetch:
+  - "~/code/chess/nnue"
 ```
 
 Each decision is appended to `~/.cache/forge/gate.log` on the coordinator, as

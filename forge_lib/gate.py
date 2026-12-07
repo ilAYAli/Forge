@@ -12,7 +12,9 @@ only Forge's worker protocol gets through:
 * ``rsync`` inside the runs directory, or inside a path a run's manifest
   declares (task inputs to read, output directories to write), run through
   rrsync so rsync's own options cannot reach outside it;
-* the distributed-training launch barrier under /tmp.
+* the distributed-training launch barrier under /tmp;
+* Git fetches (git-upload-pack, read-only) of repositories under the
+  directories listed in the config key ``gate_git_fetch``.
 
 Everything else, including a shell and ``forge`` commands typed on a worker
 (coordinator dispatch, ``forge sh``), is refused. In audit mode nothing is
@@ -32,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .config import cache_dir
+from .config import cache_dir, load_config
 from .core import expand_path, runs_dir, script_path
 
 # Subcommands a worker's task loop sends to the coordinator.
@@ -52,6 +54,10 @@ BARRIER_COMMANDS = (
     re.compile(rf"mkdir -p ({BARRIER_DIR}); touch \1/[A-Za-z0-9._-]+\.ready"),
     re.compile(rf"find {BARRIER_DIR} -maxdepth 1 -type f \| wc -l"),
 )
+
+# Config key (coordinator's ~/.config/forge/config.yml): directories whose Git
+# repositories worker keys may fetch from (git-upload-pack; never push).
+GIT_FETCH_KEY = "gate_git_fetch"
 
 LOG_NAME = "gate.log"
 ROOTS_CACHE_NAME = "gate-roots.json"
@@ -256,6 +262,28 @@ def decide_rsync(argv: list[str], command: str, roots: Roots) -> Decision:
     )
 
 
+def git_fetch_roots(config: dict[str, Any] | None = None) -> list[str]:
+    config = config if config is not None else load_config()
+    value = config.get(GIT_FETCH_KEY) or []
+    if isinstance(value, str):
+        value = [value]
+    return [real_path(str(expand_path(str(item)))) for item in value if str(item).strip()]
+
+
+def decide_git_fetch(argv: list[str]) -> Decision:
+    if len(argv) != 2:
+        return Decision(False, "git", "git-upload-pack takes one repository path")
+    path = argv[1]
+    if path.startswith("~/"):
+        path = os.path.expanduser(path)
+    elif not os.path.isabs(path):
+        path = os.path.join(os.path.expanduser("~"), path)  # ssh Git paths are relative to $HOME
+    root = root_for(path, git_fetch_roots())
+    if root is None:
+        return Decision(False, "git", f"git fetch outside {GIT_FETCH_KEY}: {argv[1]}")
+    return Decision(True, "git", f"git fetch under {root}", argv=["git-upload-pack", real_path(path)])
+
+
 def decide(command: str, roots: Roots | None = None) -> Decision:
     command = command.strip()
     if not command:
@@ -275,6 +303,8 @@ def decide(command: str, roots: Roots | None = None) -> Decision:
         return Decision(False, "shell", "unparsable command")
     if argv and argv[0] == "rsync":
         return decide_rsync(argv, command, roots)
+    if argv and argv[0] == "git-upload-pack":
+        return decide_git_fetch(argv)
     return Decision(False, "shell", f"not a Forge worker request: {argv[0] if argv else command}")
 
 

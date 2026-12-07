@@ -129,6 +129,26 @@ class DecideTests(GateTestCase):
         self.assertFalse(gate.decide(f"mkdir -p {barrier}; touch {barrier}/x.ready; id").allowed)
         self.assertFalse(gate.decide("find / -maxdepth 1 -type f | wc -l").allowed)
 
+    def test_git_fetch_only_under_configured_roots(self) -> None:
+        repos = self.root / "repos"
+        (repos / "nnue").mkdir(parents=True)
+        with mock.patch("forge_lib.gate.load_config", return_value={"gate_git_fetch": [str(repos)]}):
+            allowed = gate.decide(f"git-upload-pack '{repos}/nnue'")
+            self.assertTrue(allowed.allowed, allowed.reason)
+            self.assertEqual(["git-upload-pack", str(repos / "nnue")], allowed.argv)
+            with mock.patch.dict(os.environ, {"HOME": str(self.root)}):
+                relative = gate.decide("git-upload-pack 'repos/nnue'")
+                self.assertTrue(relative.allowed, relative.reason)
+            for command in (
+                f"git-upload-pack '{self.root}/secret'",
+                f"git-upload-pack '{repos}/../secret'",
+                f"git-receive-pack '{repos}/nnue'",
+                f"git-upload-pack '{repos}/nnue' extra",
+            ):
+                self.assertFalse(gate.decide(command).allowed, command)
+        with mock.patch("forge_lib.gate.load_config", return_value={}):
+            self.assertFalse(gate.decide(f"git-upload-pack '{repos}/nnue'").allowed)
+
     def test_roots_cache_follows_manifest_changes(self) -> None:
         self.assertTrue(gate.decide(f"rsync --server -logDtpre . {self.outside}/t0.bin").allowed)
         other = self.root / "other"
