@@ -296,8 +296,27 @@ def worker_update_script(*, commit: str, remote: str, branch: str, require_clean
         f"test \"$(git -C \"$repo\" rev-parse HEAD)\" = {shlex.quote(commit)}; "
         "mkdir -p \"$HOME/.local/bin\"; "
         "ln -sf \"$repo/forge.py\" \"$HOME/.local/bin/forge\"; "
-        "forge version"
+        # This worker's own version: without the override, a worker whose config
+        # names a coordinator would answer with that coordinator's version.
+        f"{COORDINATOR_DISABLE_DISPATCH_ENV}=1 forge version; "
+        "python3 - \"$repo\" <<'PY'\n"
+        "import sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "from forge_lib.config import default_coordinator_host\n"
+        "print('coordinator=' + (default_coordinator_host() or ''))\n"
+        "PY\n"
     )
+
+
+def update_coordinator_mismatch(worker: dict[str, Any], reported: str) -> str | None:
+    """The coordinator a worker names, if it is not this run's coordinator; None if it matches."""
+    expected = default_coordinator_host()
+    names = {normalize_host_name(expected)} if expected else current_host_names()
+    # A worker with no coordinator_host is its own coordinator.
+    named = reported or worker_host(worker)
+    if normalize_host_name(named) in names:
+        return None
+    return named
 
 def cmd_update(args: argparse.Namespace) -> int:
     remote = str(args.remote)
@@ -336,8 +355,15 @@ def cmd_update(args: argparse.Namespace) -> int:
         label = update_worker_label(worker)
         result = run_worker_shell(worker, update_command, timeout=timeout)
         if result.returncode == 0:
-            summary = result.stdout.strip().splitlines()[-1:] or ["OK"]
+            lines = result.stdout.strip().splitlines()
+            reported = None
+            if lines and lines[-1].startswith("coordinator="):
+                reported = lines.pop()[len("coordinator="):].strip()
+            summary = lines[-1:] or ["OK"]
             print(f"{label}: OK {summary[0]}")
+            wrong = update_coordinator_mismatch(worker, reported) if reported is not None else None
+            if wrong:
+                print(f"  warning: {label} uses coordinator {wrong}, not this one; check its ~/.config/forge/config.yml", file=sys.stderr)
             continue
         failed += 1
         detail = (result.stderr.strip() or result.stdout.strip()).splitlines()

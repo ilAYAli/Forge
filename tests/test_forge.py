@@ -15855,6 +15855,51 @@ console.log(JSON.stringify(orderDashboardRuns([
             self.assertIn("pwa-llm: OK forge abc main", stdout.getvalue())
             self.assertIn("pwa-rce: OK forge abc main", stdout.getvalue())
 
+    def test_update_reports_each_workers_own_version_and_warns_on_another_coordinator(self) -> None:
+        script = forge.worker_update_script(commit="abc", remote="origin", branch="main", require_clean=False)
+        self.assertIn("FORGE_DISABLE_COORDINATOR_DISPATCH=1 forge version", script)
+        self.assertIn("coordinator=", script)
+        with tempfile.TemporaryDirectory() as tmp:
+            workers = Path(tmp) / "workers.json"
+            workers.write_text(
+                json.dumps({
+                    "schema": "forge.workers.v1",
+                    "workers": [
+                        {"host": "pwa-wrk", "profile": "linux", "slots": 8},
+                        {"host": "pwa-rce", "profile": "linux", "slots": 2},
+                        {"host": "pwa-llm", "profile": "linux", "slots": 2},
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            outputs = {
+                "pwa-wrk": "forge abc main\ncoordinator=pwa-5090\n",
+                "pwa-rce": "forge abc main\ncoordinator=pwa-llm\n",
+                "pwa-llm": "forge abc main\ncoordinator=\n",
+            }
+
+            def fake_shell(worker, command, timeout):
+                return subprocess.CompletedProcess(args=["sh"], returncode=0, stdout=outputs[worker["host"]], stderr="")
+
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with (
+                mock.patch("forge_lib.workers.run_worker_shell", side_effect=fake_shell),
+                mock.patch("forge_lib.workers.default_coordinator_host", return_value="pwa-llm"),
+                contextlib.redirect_stdout(stdout),
+                contextlib.redirect_stderr(stderr),
+            ):
+                rc = forge.cmd_update(argparse.Namespace(
+                    workers=str(workers), all=False, remote="origin", branch="main",
+                    require_clean=False, timeout_seconds=30.0,
+                ))
+
+        self.assertEqual(0, rc)
+        self.assertIn("pwa-wrk: OK forge abc main", stdout.getvalue())
+        self.assertNotIn("coordinator=", stdout.getvalue())
+        self.assertIn("pwa-wrk uses coordinator pwa-5090", stderr.getvalue())
+        self.assertNotIn("pwa-rce uses", stderr.getvalue())
+        self.assertNotIn("pwa-llm uses", stderr.getvalue())
+
     def test_remote_forge_command_uses_path(self) -> None:
         command = forge.remote_forge_command(["status", "run name"])
 
