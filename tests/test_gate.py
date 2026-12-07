@@ -191,6 +191,19 @@ class CoordinatorFilesTests(GateTestCase):
         self.assertEqual(0, self.files("rm", str(marker)).returncode)
         self.assertFalse(marker.exists())
 
+    def test_home_relative_paths_are_expanded(self) -> None:
+        # forge's argument handling hands coordinator-files ~/... for paths under $HOME.
+        with mock.patch.dict(os.environ, {"HOME": str(self.root)}):
+            target = "~/runs/sprt-a/outputs/home-rel"
+            result = subprocess.run(
+                [sys.executable, str(Path(__file__).resolve().parents[1] / "forge.py"), "coordinator-files", "mkdir", target],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertTrue((self.runs / "sprt-a" / "outputs" / "home-rel").is_dir())
+            self.assertFalse(gate.decide("rsync --server -logDtpre . ~/secret/x").allowed)
+            self.assertTrue(gate.decide("rsync --server -logDtpre . ~/runs/sprt-a/outputs/x").allowed)
+
     def test_operations_outside_are_refused(self) -> None:
         secret = self.root / "secret" / "f"
         secret.write_text("s")

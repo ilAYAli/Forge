@@ -175,7 +175,8 @@ def check_paths(paths: list[str], *, write: bool, roots: Roots | None = None) ->
     roots = roots or allowed_roots()
     allowed = roots.write if write else roots.read
     for path in paths:
-        if not os.path.isabs(path) or root_for(path, allowed) is None:
+        expanded = os.path.expanduser(path)
+        if not os.path.isabs(expanded) or root_for(expanded, allowed) is None:
             return path
     return None
 
@@ -230,7 +231,9 @@ def decide_rsync(argv: list[str], command: str, roots: Roots) -> Decision:
     allowed = roots.read if sender else roots.write
     chosen = None
     rewritten = []
-    for path in paths:
+    for index, path in enumerate(paths):
+        if path.startswith("~/"):
+            path = paths[index] = os.path.expanduser(path)
         if not os.path.isabs(path):
             return Decision(False, "rsync", f"relative path {path}")
         root = root_for(path, allowed)
@@ -327,7 +330,8 @@ FILE_OPS = {"exists": False, "cat": False, "mkdir": True, "rm": True}
 def cmd_coordinator_files(args: argparse.Namespace) -> int:
     """File operations a worker needs on the coordinator, limited to the gate's paths."""
     op = str(args.op)
-    paths = [str(path) for path in args.paths]
+    # Forge's argument handling turns paths under $HOME into ~/...; expand them back.
+    paths = [os.path.expanduser(str(path)) for path in args.paths]
     refused = check_paths(paths, write=FILE_OPS[op])
     if refused is not None:
         print(f"coordinator-files: {op} refused outside the runs directory and declared paths: {refused}", file=sys.stderr)
