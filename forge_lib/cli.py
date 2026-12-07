@@ -90,6 +90,7 @@ COMMAND_GROUPS = [
 
 RESERVED_COMMANDS = {
     "gate",
+    "gate-serve",
     "coordinator-files",
     "add",
     "list",

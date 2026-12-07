@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import shlex
@@ -43,6 +45,7 @@ class GateTestCase(unittest.TestCase):
         self.env = mock.patch.dict(os.environ, {
             "FORGE_RUNS_DIR": str(self.runs),
             "FORGE_CACHE_DIR": str(self.root / "cache"),
+            "FORGE_DISABLE_COORDINATOR_DISPATCH": "1",
         })
         self.env.start()
 
@@ -164,7 +167,7 @@ class GateCommandTests(GateTestCase):
     def run_gate(self, mode: str, command: str) -> subprocess.CompletedProcess[str]:
         env = {**os.environ, "SSH_ORIGINAL_COMMAND": command}
         return subprocess.run(
-            [sys.executable, str(Path(__file__).resolve().parents[1] / "forge.py"), "gate", "--worker", "w", "--mode", mode],
+            [sys.executable, str(Path(__file__).resolve().parents[1] / "forge.py"), "gate-serve", "--worker", "w", "--mode", mode],
             env=env, capture_output=True, text=True, check=False,
         )
 
@@ -231,6 +234,72 @@ class CoordinatorFilesTests(GateTestCase):
             result = self.files(*args)
             self.assertEqual(1, result.returncode, args)
         self.assertTrue(secret.exists())
+
+
+class AdminTests(GateTestCase):
+    OLD = 'restrict,command="/home/me/.local/bin/forge gate --worker w1 --mode audit" ssh-ed25519 AAAAw1 forge-worker@w1'
+    PERSONAL = "ssh-rsa AAAApersonal me@laptop"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.home = mock.patch.dict(os.environ, {"HOME": str(self.root)})
+        self.home.start()
+        (self.root / ".ssh").mkdir()
+        self.keys = self.root / ".ssh" / "authorized_keys"
+        self.keys.write_text(self.PERSONAL + "\n" + self.OLD + "\n")
+
+    def tearDown(self) -> None:
+        self.home.stop()
+        super().tearDown()
+
+    def test_mode_switch_rewrites_entries_and_keeps_other_keys(self) -> None:
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(0, gate.gate_set_mode([], "enforce"))
+        lines = self.keys.read_text().splitlines()
+        self.assertEqual(self.PERSONAL, lines[0])
+        self.assertIn("gate-serve --worker w1 --mode enforce", lines[1])
+        self.assertTrue(lines[1].endswith("ssh-ed25519 AAAAw1 forge-worker@w1"))
+        self.assertEqual(0o600, self.keys.stat().st_mode & 0o777)
+        self.assertTrue((self.root / ".ssh" / "authorized_keys.forge-bak").exists())
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(1, gate.gate_set_mode(["nope"], "audit"))
+
+    def test_remove(self) -> None:
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(0, gate.gate_remove("w1"))
+        self.assertEqual([self.PERSONAL], self.keys.read_text().splitlines())
+
+    def test_add_installs_the_key_and_warns_about_an_unrestricted_one(self) -> None:
+        def fake_ssh(host, script):
+            if "ssh-keygen -q" in script:
+                out = ("--keys--\nSHA256:personalfp id_rsa\nSHA256:workerfp forge_worker\n"
+                       "--pub--\nssh-ed25519 AAAAw2 forge-worker@w2\n")
+                return subprocess.CompletedProcess([], 0, out, "")
+            return subprocess.CompletedProcess([], 0, "{}", "")
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch("forge_lib.gate._ssh", side_effect=fake_ssh),
+            mock.patch("forge_lib.gate.coordinator_name", return_value="coord"),
+            mock.patch("forge_lib.gate.unrestricted_fingerprints", return_value={"SHA256:personalfp"}),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            self.assertEqual(0, gate.gate_add("w2", "enforce"))
+        entries = {entry["worker"]: entry for entry in gate.gated_workers()}
+        self.assertEqual("enforce", entries["w2"]["mode"])
+        self.assertEqual("ssh-ed25519 AAAAw2 forge-worker@w2", entries["w2"]["key"])
+        self.assertIn("w1", entries)
+        self.assertIn("w2: gated (enforce); test request ok", out.getvalue())
+        self.assertIn("id_rsa logs into this coordinator without the gate", err.getvalue())
+
+    def test_old_style_entry_still_serves(self) -> None:
+        result = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve().parents[1] / "forge.py"), "gate", "--worker", "w1", "--mode", "enforce"],
+            env={**os.environ, "SSH_ORIGINAL_COMMAND": "id"}, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(1, result.returncode)
+        self.assertIn("refused", result.stderr)
 
 
 class WorkerSideTests(unittest.TestCase):

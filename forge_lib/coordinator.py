@@ -24,7 +24,7 @@ from .templates import load_template, template_arg_names, template_path, worker_
 LOCAL_WORKER_COMMANDS = {
     "claim",
     "coordinator-files",
-    "gate",
+    "gate-serve",
     "heartbeat",
     "release",
     "run-task",

@@ -384,22 +384,289 @@ def cmd_coordinator_files(args: argparse.Namespace) -> int:
     return 0
 
 
+# --- Administration: run on the coordinator (commands typed elsewhere are dispatched there).
+
+GATE_ENTRY = re.compile(
+    r'^restrict,command="(?P<forge>[^"]*?) gate(?:-serve)? --worker (?P<worker>\S+) --mode (?P<mode>audit|enforce)" (?P<key>.+)$'
+)
+WORKER_KEY = "~/.ssh/forge_worker"
+
+
+def authorized_keys_path() -> Path:
+    return Path(os.path.expanduser("~/.ssh/authorized_keys"))
+
+
+def forge_executable() -> str:
+    link = Path(os.path.expanduser("~/.local/bin/forge"))
+    return str(link) if link.exists() else str(script_path())
+
+
+def gate_entry(worker: str, mode: str, key: str) -> str:
+    return f'restrict,command="{forge_executable()} gate-serve --worker {worker} --mode {mode}" {key}'
+
+
+def read_authorized_keys() -> list[str]:
+    path = authorized_keys_path()
+    return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+
+def write_authorized_keys(lines: list[str]) -> None:
+    path = authorized_keys_path()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.exists():
+        backup = path.with_name(path.name + ".forge-bak")
+        backup.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+        backup.chmod(0o600)
+    temp = path.with_name(path.name + ".forge-tmp")
+    temp.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+    temp.chmod(0o600)
+    os.replace(temp, path)
+
+
+def gated_workers(lines: list[str] | None = None) -> list[dict[str, str]]:
+    result = []
+    for line in read_authorized_keys() if lines is None else lines:
+        match = GATE_ENTRY.match(line.strip())
+        if match:
+            result.append(match.groupdict())
+    return result
+
+
+def coordinator_name() -> str:
+    from .config import default_coordinator_host
+    import socket
+
+    return default_coordinator_host() or socket.gethostname().split(".")[0]
+
+
+def unrestricted_fingerprints(lines: list[str]) -> set[str]:
+    """Fingerprints of keys this host accepts without the gate."""
+    import subprocess
+    import tempfile
+
+    plain = [line for line in lines if line.strip() and not line.startswith("#") and not GATE_ENTRY.match(line.strip())]
+    if not plain:
+        return set()
+    with tempfile.NamedTemporaryFile("w", delete=False) as handle:
+        handle.write("\n".join(plain) + "\n")
+        name = handle.name
+    try:
+        result = subprocess.run(["ssh-keygen", "-lf", name], capture_output=True, text=True, check=False)
+    finally:
+        os.unlink(name)
+    return {line.split()[1] for line in result.stdout.splitlines() if len(line.split()) > 1}
+
+
+def _worker_setup_script(worker: str, coordinator: str) -> str:
+    block = (
+        "# Forge: reach the coordinator with this host's own key, which the coordinator\n"
+        "# lets make only Forge requests (forge gate). Must stay first: ssh offers keys\n"
+        "# in the order the config lists them.\n"
+        f"Host {coordinator}\n"
+        f"    IdentityFile {WORKER_KEY}\n"
+        "    IdentitiesOnly yes\n\n"
+        "Host *\n"
+    )
+    return (
+        "set -e; umask 077; mkdir -p ~/.ssh; "
+        f"[ -f {WORKER_KEY} ] || ssh-keygen -q -t ed25519 -N '' -C {shlex.quote('forge-worker@' + worker)} -f {WORKER_KEY}; "
+        "python3 - <<'PY'\n"
+        "from pathlib import Path\n"
+        "p = Path.home() / '.ssh' / 'config'\n"
+        "s = p.read_text() if p.exists() else ''\n"
+        f"if 'forge_worker' not in s:\n"
+        f"    p.write_text({block!r} + s)\n"
+        "    p.chmod(0o600)\n"
+        "PY\n"
+        "echo '--keys--'; "
+        "for f in ~/.ssh/*; do [ -f \"$f\" ] || continue; head -1 \"$f\" 2>/dev/null | grep -q 'PRIVATE KEY' || continue; "
+        "printf '%s %s\\n' \"$(ssh-keygen -lf \"$f\" 2>/dev/null | awk '{print $2}')\" \"${f##*/}\"; done; "
+        "echo '--pub--'; cat " + WORKER_KEY + ".pub"
+    )
+
+
+def _ssh(host: str, script: str):
+    import subprocess
+
+    from .core import SSH_OPTS
+
+    return subprocess.run(["ssh", *SSH_OPTS, host, script], capture_output=True, text=True, check=False)
+
+
+def gate_add(host: str, mode: str) -> int:
+    from .tasks import remote_forge_command
+
+    coordinator = coordinator_name()
+    setup = _ssh(host, _worker_setup_script(host, coordinator))
+    if setup.returncode != 0 or "--pub--" not in setup.stdout:
+        print(f"{host}: setup failed: {(setup.stderr or setup.stdout).strip()[-300:]}", file=sys.stderr)
+        return 1
+    keys_part, pub_part = setup.stdout.split("--pub--", 1)
+    key = pub_part.strip().splitlines()[-1].strip()
+    held = [line.split(None, 1) for line in keys_part.split("--keys--", 1)[-1].strip().splitlines() if line.strip()]
+
+    lines = read_authorized_keys()
+    key_body = " ".join(key.split()[:2])
+    kept = []
+    for line in lines:
+        match = GATE_ENTRY.match(line.strip())
+        if match and match["worker"] == host:
+            continue
+        if key_body and key_body in line:
+            continue
+        kept.append(line)
+    kept.append(gate_entry(host, mode, key))
+    write_authorized_keys(kept)
+
+    probe = shlex.join(["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new",
+                        coordinator, remote_forge_command(["version", "--json"])])
+    check = _ssh(host, probe)
+    ok = check.returncode == 0
+    print(f"{host}: gated ({mode}); {'test request ok' if ok else 'TEST REQUEST FAILED: ' + (check.stderr or check.stdout).strip()[-200:]}")
+
+    open_keys = unrestricted_fingerprints(kept)
+    for fingerprint, name in (item for item in held if len(item) == 2):
+        if fingerprint in open_keys:
+            print(f"{host}: warning: ~/.ssh/{name} logs into this coordinator without the gate; "
+                  "remove it from the worker, or the gate protects nothing", file=sys.stderr)
+    return 0 if ok else 1
+
+
+def gate_set_mode(hosts: list[str], mode: str) -> int:
+    lines = read_authorized_keys()
+    known = {entry["worker"] for entry in gated_workers(lines)}
+    unknown = [host for host in hosts if host not in known]
+    if unknown:
+        print(f"not gated: {', '.join(unknown)}", file=sys.stderr)
+        return 1
+    result = []
+    for line in lines:
+        match = GATE_ENTRY.match(line.strip())
+        if match:
+            target = mode if (not hosts or match["worker"] in hosts) else match["mode"]
+            line = gate_entry(match["worker"], target, match["key"])
+        result.append(line)
+    write_authorized_keys(result)
+    for entry in gated_workers(result):
+        print(f"{entry['worker']}: {entry['mode']}")
+    return 0
+
+
+def gate_remove(host: str) -> int:
+    lines = read_authorized_keys()
+    kept = [line for line in lines if not ((m := GATE_ENTRY.match(line.strip())) and m["worker"] == host)]
+    if len(kept) == len(lines):
+        print(f"{host}: not gated", file=sys.stderr)
+        return 1
+    write_authorized_keys(kept)
+    print(f"{host}: removed; its key can no longer log in here")
+    return 0
+
+
+def read_log(since: float | None = None) -> list[dict[str, Any]]:
+    path = cache_dir() / LOG_NAME
+    rows = []
+    try:
+        with path.open(encoding="utf-8") as handle:
+            for line in handle:
+                try:
+                    rows.append(json.loads(line))
+                except ValueError:
+                    continue
+    except OSError:
+        return []
+    if since is not None:
+        cutoff = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(since))
+        rows = [row for row in rows if str(row.get("time", ""))[:19] >= cutoff]
+    return rows
+
+
+def gate_list() -> int:
+    entries = gated_workers()
+    if not entries:
+        print("no gated workers")
+        return 0
+    refused: dict[str, int] = {}
+    for row in read_log(time.time() - 86400):
+        if not row.get("allowed"):
+            refused[str(row.get("worker"))] = refused.get(str(row.get("worker")), 0) + 1
+    for entry in entries:
+        count = refused.get(entry["worker"], 0)
+        note = f"  {count} refused in the last 24h (forge gate log --refused)" if count else ""
+        print(f"{entry['worker']:<12} {entry['mode']:<8}{note}")
+    return 0
+
+
+def gate_log(refused_only: bool, count: int) -> int:
+    rows = read_log()
+    if refused_only:
+        rows = [row for row in rows if not row.get("allowed")]
+    for row in rows[-count:]:
+        verdict = "allowed" if row.get("allowed") else ("REFUSED" if row.get("mode") == "enforce" else "would refuse")
+        print(f"{str(row.get('time', ''))[:19]}  {row.get('worker', ''):<10} {verdict:<12} {row.get('reason', '')}")
+        if not row.get("allowed"):
+            print(f"    {str(row.get('command', ''))[:200]}")
+    return 0
+
+
+def cmd_gate_admin(args: argparse.Namespace) -> int:
+    action = getattr(args, "gate_action", None)
+    if action is None:
+        if getattr(args, "worker", None):  # old authorized_keys entries: forge gate --worker W --mode M
+            return cmd_gate(args)
+        return gate_list()
+    if action == "add":
+        return max(gate_add(host, "audit" if args.audit else "enforce") for host in args.hosts)
+    if action == "remove":
+        return max(gate_remove(host) for host in args.hosts)
+    if action in ("enforce", "audit"):
+        return gate_set_mode(list(args.hosts), action)
+    if action == "list":
+        return gate_list()
+    if action == "log":
+        return gate_log(bool(args.refused), int(args.lines))
+    return 1
+
+
 def add_gate_parser(sub: Any, formatter: Any) -> None:
     gate = sub.add_parser(
         "gate",
-        help="Coordinator side of a restricted worker SSH key (used from authorized_keys).",
+        help="Restrict what workers' SSH keys may do on the coordinator.",
         formatter_class=formatter,
         description=(
-            "Checks the command a worker's SSH key asks to run (SSH_ORIGINAL_COMMAND) and lets "
-            "only Forge's worker protocol through. Meant for the coordinator's authorized_keys:\n\n"
-            "  restrict,command=\"~/.local/bin/forge gate --worker pwa-wrk --mode enforce\" ssh-ed25519 ...\n\n"
-            f"Every decision is appended to ~/.cache/forge/{LOG_NAME}. --mode audit runs every "
-            "request as before and only logs what enforce mode would refuse."
+            "Give each worker its own SSH key that the coordinator accepts only for Forge's own "
+            "requests: no shell, no other files.\n\n"
+            "Examples:\n"
+            "  forge gate add worker1            set worker1 up with a restricted key\n"
+            "  forge gate list                   restricted workers and their mode\n"
+            "  forge gate log --refused          requests that were refused\n"
+            "  forge gate audit worker1          log only, refuse nothing (troubleshooting)\n"
+            "  forge gate enforce worker1        refuse again\n"
+            "  forge gate remove worker1         the worker's key can no longer log in"
         ),
     )
-    gate.add_argument("--worker", required=True, help="The worker this key belongs to (for the log).")
-    gate.add_argument("--mode", choices=("audit", "enforce"), default="enforce")
-    gate.set_defaults(func=cmd_gate)
+    gate.add_argument("--worker", help=argparse.SUPPRESS)
+    gate.add_argument("--mode", choices=("audit", "enforce"), default="enforce", help=argparse.SUPPRESS)
+    actions = gate.add_subparsers(dest="gate_action")
+    add = actions.add_parser("add", help="Set workers up with a restricted key.")
+    add.add_argument("hosts", nargs="+")
+    add.add_argument("--audit", action="store_true", help="Start in audit mode: log only, refuse nothing.")
+    remove = actions.add_parser("remove", help="Stop accepting workers' restricted keys.")
+    remove.add_argument("hosts", nargs="+")
+    for name, text in (("enforce", "Refuse everything but Forge's requests (default)."),
+                       ("audit", "Log only, refuse nothing.")):
+        action = actions.add_parser(name, help=f"{text} All restricted workers if none are named.")
+        action.add_argument("hosts", nargs="*")
+    actions.add_parser("list", help="Restricted workers, their mode and recent refusals.")
+    log = actions.add_parser("log", help="Recent requests from restricted workers.")
+    log.add_argument("--refused", action="store_true", help="Only refused requests.")
+    log.add_argument("-n", "--lines", type=int, default=20)
+    gate.set_defaults(func=cmd_gate_admin)
+
+    serve = sub.add_parser("gate-serve", help=argparse.SUPPRESS, formatter_class=formatter)
+    serve.add_argument("--worker", required=True)
+    serve.add_argument("--mode", choices=("audit", "enforce"), default="enforce")
+    serve.set_defaults(func=cmd_gate)
 
     files = sub.add_parser(
         "coordinator-files",
