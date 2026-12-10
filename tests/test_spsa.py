@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import os
 import stat
@@ -19,6 +21,7 @@ os.environ["FORGE_CPU_GATE"] = "0"
 import tempfile as _tempfile  # noqa: E402
 os.environ["FORGE_CONFIG"] = os.path.join(_tempfile.mkdtemp(prefix="forge-test-config-"), "config.yml")
 import forge
+from forge_lib import templates
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -482,6 +485,41 @@ class SpsaTemplateTests(unittest.TestCase):
             self.assertIn("spsa-worker", manifest["tasks"][0]["command"])
             self.assertIn("$FORGE_COORDINATOR", manifest["tasks"][0]["command"])
             self.assertEqual("3", manifest["tasks"][0]["progress"]["total"])
+
+    def test_template_run_sizes_shards_without_explicit_shards(self) -> None:
+        with tempfile.TemporaryDirectory(
+            prefix="forge-spsa-auto-shards-",
+            dir=Path.home(),
+        ) as tmp:
+            root = Path(tmp)
+            params_path = root / "params.txt"
+            settings_path = root / "settings.json"
+            params_path.write_text("alpha, 5, 0, 10, 1, 0.03\n")
+            (root / "book.epd").write_text("")
+            (root / "net.nn").write_text("")
+            settings_path.write_text(json.dumps({"uci_options": {"nnue_file": str(root / "net.nn")}}))
+            workers = {"workers": [{"host": "a", "slots": 3}, {"host": "b", "slots": 2}]}
+            stdout = io.StringIO()
+            with mock.patch.object(templates, "resolved_workers_arg", return_value="a,b"), \
+                    mock.patch.object(templates, "spsa_worker_slots_payload", return_value=workers), \
+                    contextlib.redirect_stdout(stdout):
+                rc = forge.cmd_template_run(argparse.Namespace(
+                    template="spsa",
+                    template_args=[
+                        "--dry-run",
+                        "--engine", str(root / "engine"),
+                        "--params", str(params_path),
+                        "--state", str(root / "state.json"),
+                        "--settings", str(settings_path),
+                        "--book", str(root / "book.epd"),
+                        "--iterations", "2",
+                        "--rounds", "8",
+                    ],
+                ))
+            self.assertEqual(0, rc)
+            manifest = json.loads(stdout.getvalue())
+            self.assertEqual(16, sum(manifest["spsa"]["shard_games"]))
+            self.assertLessEqual(len(manifest["tasks"]), 5)
 
     def test_cli_alias_selects_spsa_template(self) -> None:
         self.assertEqual(

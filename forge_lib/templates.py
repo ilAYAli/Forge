@@ -1810,7 +1810,8 @@ def cmd_template_run(args: argparse.Namespace) -> int:
         if not shards_supplied:
             params = dict(params)
             cold_shards = auto_spsa_shards(params, spsa_workers_payload or {})
-            games = as_int(params.get("games"), label="spsa.games")
+            # prepare_spsa_template_parameters sets games later; the split sizing needs it now.
+            games = params["games"] = 2 * as_int(params.get("rounds"), label="spsa.rounds")
             params["shards"] = min(
                 as_int(params.get("rounds"), label="spsa.rounds"),
                 auto_adaptive_shards(
