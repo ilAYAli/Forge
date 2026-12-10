@@ -21,6 +21,7 @@ os.environ["FORGE_CPU_GATE"] = "0"
 import tempfile as _tempfile  # noqa: E402
 os.environ["FORGE_CONFIG"] = os.path.join(_tempfile.mkdtemp(prefix="forge-test-config-"), "config.yml")
 import forge
+from forge_lib import spsa as forge_spsa
 from forge_lib import templates
 
 
@@ -165,6 +166,28 @@ class SpsaCoordinatorTests(unittest.TestCase):
             )
             self.assertEqual("duplicate", duplicate["status"])
             self.assertEqual(1, json.loads((root / "spsa-state.json").read_text())["k"])
+
+    def test_stop_request_ends_shards_instead_of_issuing_tickets(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="forge-spsa-") as tmp:
+            root = Path(tmp)
+            manifest_path = self.make_async_manifest(root)
+            manifest = forge.read_json(manifest_path)
+            manifest["state_dir"] = str(root / "state")
+            forge.write_json(manifest_path, manifest)
+            self.assertEqual("work", forge.spsa_next_payload(manifest_path, 0)["status"])
+
+            stop_path = forge.stop_request_path(forge.load_manifest(manifest_path))
+            stop_path.parent.mkdir(parents=True, exist_ok=True)
+            stop_path.write_text("{}")
+
+            self.assertEqual("stopped", forge.spsa_next_payload(manifest_path, 1)["status"])
+            output = root / "shard.json"
+            args = argparse.Namespace(
+                coordinator="local", shard_index=1, output=str(output), poll_seconds=0.01,
+            )
+            with mock.patch.object(forge_spsa, "coordinator_json", return_value={"status": "stopped"}):
+                self.assertEqual(0, forge_spsa.cmd_spsa_worker(args))
+            self.assertEqual("stopped", json.loads(output.read_text())["status"])
 
     def test_async_run_finishes_after_every_ticket_is_applied(self) -> None:
         with tempfile.TemporaryDirectory(prefix="forge-spsa-") as tmp:

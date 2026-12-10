@@ -19,7 +19,7 @@ from typing import Any, Iterator
 
 from .core import expand_path, now, read_json, sha256_file, write_json
 from .manifest import load_manifest
-from .tasks import run_coordinator_cli
+from .tasks import run_coordinator_cli, stop_requested
 
 
 ALPHA = 0.602
@@ -577,6 +577,10 @@ def spsa_next_payload(manifest_path: Path, shard_index: int) -> dict[str, Any]:
     shards = int(config["shards"])
     if not 0 <= shard_index < shards:
         raise SystemExit(f"SPSA shard index {shard_index} is outside 0..{shards - 1}")
+    # Shards live for the whole run, so a stop that waits for active chunks
+    # would wait for the run to end: no new work once a stop is requested.
+    if stop_requested(manifest):
+        return {"status": "stopped"}
     if spsa_is_async(config):
         return async_next_payload(manifest_path, manifest, config, shard_index)
     with locked_spsa_state(manifest_path):
@@ -1042,6 +1046,10 @@ def cmd_spsa_worker(args: argparse.Namespace) -> int:
                 f"total={assignment['k']} shard={args.shard_index}",
                 flush=True,
             )
+            return 0
+        if status == "stopped":
+            write_json(expand_path(args.output), assignment)
+            print(f"SPSA stopped shard={args.shard_index}", flush=True)
             return 0
         if status == "wait":
             time.sleep(args.poll_seconds)
