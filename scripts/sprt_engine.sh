@@ -65,6 +65,7 @@ TC=10+0.1
 CANDIDATE_TC=
 REFERENCE_TC=
 NODES=
+USER_COMMENT=
 ENYO=${ENYO:-$HOME/code/chess/enyo}
 
 while [[ $# -gt 0 ]]; do
@@ -116,15 +117,20 @@ while [[ $# -gt 0 ]]; do
             NODES="$2"
             shift 2
             ;;
+        --comment)
+            [[ $# -ge 2 ]] || { echo "Error: --comment requires a text." >&2; exit 2; }
+            USER_COMMENT="$2"
+            shift 2
+            ;;
         *)
-            echo "Error: Invalid argument '$1'. Only --candidate, --reference, --candidate-net, --reference-net, --games, --alpha, --beta, --candidate-tc, --reference-tc and --nodes flags are allowed." >&2
+            echo "Error: Invalid argument '$1'. Only --candidate, --reference, --candidate-net, --reference-net, --games, --alpha, --beta, --candidate-tc, --reference-tc, --nodes and --comment flags are allowed." >&2
             exit 2
             ;;
     esac
 done
 
 if [[ -z "$CANDIDATE" ]]; then
-    echo "usage: $0 [--candidate ENGINE (default reference)] [--reference ENGINE (default stockfish)] [--candidate-net NET (default reference.nn)] [--reference-net NET (default nn-1a298aa575a0.nnue)] [--games COUNT (default 4000)] [--alpha VALUE (default 1e-300)] [--beta VALUE (default 1e-300)] [--candidate-tc TC] [--reference-tc TC (default 10+0.1 for both)] [--nodes N (fixed nodes per move, no clock)]" >&2
+    echo "usage: $0 [--candidate ENGINE (default reference)] [--reference ENGINE (default stockfish)] [--candidate-net NET (default reference.nn)] [--reference-net NET (default nn-1a298aa575a0.nnue)] [--games COUNT (default 4000)] [--alpha VALUE (default 1e-300)] [--beta VALUE (default 1e-300)] [--candidate-tc TC] [--reference-tc TC (default 10+0.1 for both)] [--nodes N (fixed nodes per move, no clock)] [--comment TEXT (replaces the commit subject)]" >&2
     exit 2
 fi
 if [[ -n "$NODES" && ( -n "$CANDIDATE_TC" || -n "$REFERENCE_TC" ) ]]; then
@@ -153,31 +159,17 @@ CANDIDATE_NAME=$(basename "$CANDIDATE")
 FORGE_LIMITS=()
 if [[ -n "$NODES" ]]; then
     FORGE_LIMITS=(--nodes "$NODES")
-    LIMIT="$NODES nodes"
 else
-    CANDIDATE_TC=${CANDIDATE_TC:-$TC}
-    REFERENCE_TC=${REFERENCE_TC:-$TC}
-    if [[ "$CANDIDATE_TC" == "$REFERENCE_TC" ]]; then
-        FORGE_LIMITS=(--tc "$CANDIDATE_TC")
-        LIMIT=$CANDIDATE_TC
-    else
-        FORGE_LIMITS=(--tc "$TC" --candidate-tc "$CANDIDATE_TC" --reference-tc "$REFERENCE_TC")
-        LIMIT="$CANDIDATE_TC vs $REFERENCE_TC"
-    fi
+    FORGE_LIMITS=(--tc "$TC")
+    [[ -n "$CANDIDATE_TC" ]] && FORGE_LIMITS+=(--candidate-tc "$CANDIDATE_TC")
+    [[ -n "$REFERENCE_TC" ]] && FORGE_LIMITS+=(--reference-tc "$REFERENCE_TC")
 fi
-# The limit first: it is what tells runs of the same engines apart. Against a
-# non-Enyo engine the run is a gauge, and the candidate's commit subject says
-# nothing about it.
-REFERENCE_NAME=$(basename "$REFERENCE")
-if [[ "$REFERENCE_NAME" != enyo_* ]]; then
-    COMMENT="gauge vs $REFERENCE_NAME, $LIMIT"
-else
-    SUBJECT=
-    if [[ "$CANDIDATE_NAME" == enyo_* ]]; then
-        SUBJECT=$(git -C "$ENYO" log -1 --format=%s "${CANDIDATE_NAME#enyo_}" 2>/dev/null || true)
-    fi
-    COMMENT="$LIMIT${SUBJECT:+: $SUBJECT}"
+# What the candidate changes, from its commit subject; Forge generates the header.
+COMMENT=
+if [[ "$CANDIDATE_NAME" == enyo_* ]]; then
+    COMMENT=$(git -C "$ENYO" log -1 --format=%s "${CANDIDATE_NAME#enyo_}" 2>/dev/null || true)
 fi
+COMMENT=${USER_COMMENT:-$COMMENT}
 printf '%s\n' \
     "--candidate $(tilde "$CANDIDATE")" \
     "--candidate-net $(tilde "$CANDIDATE_NET")" \
