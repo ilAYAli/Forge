@@ -153,15 +153,30 @@ CANDIDATE_NAME=$(basename "$CANDIDATE")
 FORGE_LIMITS=()
 if [[ -n "$NODES" ]]; then
     FORGE_LIMITS=(--nodes "$NODES")
+    LIMIT="$NODES nodes"
 else
-    FORGE_LIMITS=(--tc "$TC")
-    [[ -n "$CANDIDATE_TC" ]] && FORGE_LIMITS+=(--candidate-tc "$CANDIDATE_TC")
-    [[ -n "$REFERENCE_TC" ]] && FORGE_LIMITS+=(--reference-tc "$REFERENCE_TC")
+    CANDIDATE_TC=${CANDIDATE_TC:-$TC}
+    REFERENCE_TC=${REFERENCE_TC:-$TC}
+    if [[ "$CANDIDATE_TC" == "$REFERENCE_TC" ]]; then
+        FORGE_LIMITS=(--tc "$CANDIDATE_TC")
+        LIMIT=$CANDIDATE_TC
+    else
+        FORGE_LIMITS=(--tc "$TC" --candidate-tc "$CANDIDATE_TC" --reference-tc "$REFERENCE_TC")
+        LIMIT="$CANDIDATE_TC vs $REFERENCE_TC"
+    fi
 fi
-# What the candidate changes, from its commit subject; Forge generates the header.
-COMMENT=
-if [[ "$CANDIDATE_NAME" == enyo_* ]]; then
-    COMMENT=$(git -C "$ENYO" log -1 --format=%s "${CANDIDATE_NAME#enyo_}" 2>/dev/null || true)
+# The limit first: it is what tells runs of the same engines apart. Against a
+# non-Enyo engine the run is a gauge, and the candidate's commit subject says
+# nothing about it.
+REFERENCE_NAME=$(basename "$REFERENCE")
+if [[ "$REFERENCE_NAME" != enyo_* ]]; then
+    COMMENT="gauge vs $REFERENCE_NAME, $LIMIT"
+else
+    SUBJECT=
+    if [[ "$CANDIDATE_NAME" == enyo_* ]]; then
+        SUBJECT=$(git -C "$ENYO" log -1 --format=%s "${CANDIDATE_NAME#enyo_}" 2>/dev/null || true)
+    fi
+    COMMENT="$LIMIT${SUBJECT:+: $SUBJECT}"
 fi
 printf '%s\n' \
     "--candidate $(tilde "$CANDIDATE")" \
