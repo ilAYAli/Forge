@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # Build Enyo locally on each selected worker, then atomically install it.
+# Builds in its own worktree, ~/code/chess/enyo-deploy: resetting the normal
+# checkout deleted uncommitted edits and left its main on a candidate, which
+# the next pull and push published.
 # All hosts build concurrently. --detach returns at once with a job id; poll it
 # with `forge jobs <id>` (or `forge jobs last --wait`).
 # Usage: scripts/deploy_enyo.sh [<commit>] [--workers hosts] [--candidate|--reference] [--detach]
@@ -41,10 +44,18 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+# Checkouts on the workers no longer follow deploys, so HEAD means this host's.
+[[ "$HASH" != "HEAD" ]] || HASH=$(git -C ~/code/chess/enyo rev-parse HEAD)
+
 CMD="set -e
 cd ~/code/chess/enyo
 git fetch --quiet
-git reset --hard "$HASH"
+git worktree prune
+deploy_dir=\$HOME/code/chess/enyo-deploy
+[ -e \"\$deploy_dir/.git\" ] || git worktree add --quiet --detach \"\$deploy_dir\" $HASH
+cd \"\$deploy_dir\"
+git checkout --quiet --force --detach $HASH
+git log -1 --format='==> %h %s'
 engines_dir=\$HOME/assets/engines
 existing=\"\$engines_dir/enyo_\$(git rev-parse --short HEAD)\"
 if [ -x \"\$existing\" ]; then
