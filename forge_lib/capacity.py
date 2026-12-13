@@ -699,6 +699,19 @@ def task_preexec(resources: dict[str, Any]):
     return apply
 
 
+def prefer_oom_kill() -> None:
+    """Make this process and its children the kernel's first choice when memory runs out.
+
+    For short coordinator calls that can simply be repeated: a burst of them
+    must never get a training on the same host killed.  No-op outside Linux.
+    """
+    try:
+        with open("/proc/self/oom_score_adj", "w", encoding="ascii") as handle:
+            handle.write("1000")
+    except OSError:
+        pass
+
+
 def set_process_group_oom_score_adj(pgid: int, value: int) -> None:
     """Set oom_score_adj on every live process in a process group (Linux)."""
     if not is_linux():

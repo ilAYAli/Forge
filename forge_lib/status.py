@@ -68,6 +68,9 @@ def speed_run_payloads() -> list[dict[str, Any]]:
         return []
 
 def cmd_status(args: argparse.Namespace) -> int:
+    from .capacity import prefer_oom_kill
+
+    prefer_oom_kill()
     color_enabled = status_color_enabled(args)
     selected = [name for name in ("all", "done", "failed") if bool(getattr(args, name))]
     if len(selected) > 1:

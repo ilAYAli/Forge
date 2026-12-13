@@ -152,6 +152,36 @@ class DecideTests(GateTestCase):
         with mock.patch("forge_lib.gate.load_config", return_value={}):
             self.assertFalse(gate.decide(f"git-upload-pack '{repos}/nnue'").allowed)
 
+    def test_only_the_changed_manifest_is_reread(self) -> None:
+        other = self.runs / "sprt-b" / "manifest.json"
+        other.parent.mkdir()
+        other.write_text(json.dumps({"tasks": []}), encoding="utf-8")
+        before = gate.declared_roots(self.runs)
+        other.write_text(json.dumps({"tasks": [{"id": "t", "outputs": [str(self.root / "new" / "x")]}]}), encoding="utf-8")
+        with mock.patch.object(gate, "_manifest_roots", wraps=gate._manifest_roots) as parse:
+            after = gate.declared_roots(self.runs)
+            gate.declared_roots(self.runs)
+        self.assertEqual([call.args[0] for call in parse.call_args_list], [other])
+        self.assertEqual(after.read, before.read)
+        self.assertEqual(after.write, sorted([*before.write, str(self.root / "new")]))
+
+    def test_removed_run_loses_its_roots(self) -> None:
+        self.assertTrue(gate.declared_roots(self.runs).write)
+        self.manifest.unlink()
+        self.assertEqual(gate.declared_roots(self.runs), gate.Roots(read=[], write=[]))
+
+    def test_outputs_inside_runs_are_not_cached(self) -> None:
+        self.manifest.write_text(json.dumps({"tasks": [
+            {"id": "t", "outputs": [str(self.runs / "sprt-a" / "outputs" / "t" / "x")]},
+        ]}), encoding="utf-8")
+        gate.declared_roots(self.runs)
+        entries = json.loads((self.root / "cache" / gate.ROOTS_CACHE_NAME).read_text())["manifests"]
+        self.assertEqual(entries[str(self.manifest)]["write"], [])
+
+    def test_unwritable_cache_still_answers(self) -> None:
+        with mock.patch.object(Path, "replace", side_effect=OSError("disk full")):
+            self.assertEqual(gate.declared_roots(self.runs).write, [str(self.outside)])
+
     def test_roots_cache_follows_manifest_changes(self) -> None:
         self.assertTrue(gate.decide(f"rsync --server -logDtpre . {self.outside}/t0.bin").allowed)
         other = self.root / "other"

@@ -24,6 +24,7 @@ the rules can be checked against real traffic before they are enforced.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import re
@@ -103,58 +104,95 @@ def _fingerprint(paths: list[Path]) -> list[list[Any]]:
     return result
 
 
+def _manifest_roots(path: Path, runs_real: str) -> Roots:
+    """The paths outside ``runs_real`` that one manifest declares."""
+    from .tasks import task_checkpoint_paths, task_outputs
+
+    read: set[str] = set()
+    write: set[str] = set()
+    try:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return Roots(read=[], write=[])
+    for task in manifest.get("tasks") or []:
+        if not isinstance(task, dict):
+            continue
+        for item in task.get("inputs") or []:
+            if not isinstance(item, dict):
+                continue
+            for key in ("source", "inventory_source", "path"):
+                value = str(item.get(key) or "")
+                if value:
+                    read.add(real_path(str(expand_path(value))))
+        try:
+            outputs = [*task_outputs(task, manifest), *task_checkpoint_paths(task, manifest)]
+        except (SystemExit, Exception):
+            outputs = []
+        for output in outputs:
+            write.add(real_path(str(output.parent)))
+    # Nearly every output is inside the runs directory, which is allowed as a
+    # whole; keeping those would make each request parse megabytes of cache.
+    return Roots(
+        read=sorted(p for p in read if not under(p, runs_real) and p != "/"),
+        write=sorted(p for p in write if not under(p, runs_real) and p != "/"),
+    )
+
+
+def _cached_roots(cache: Path) -> dict[str, Any]:
+    try:
+        entries = json.loads(cache.read_text(encoding="utf-8"))["manifests"]
+        return entries if isinstance(entries, dict) else {}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def _current(entries: dict[str, Any], fingerprint: list[list[Any]]) -> bool:
+    return len(entries) == len(fingerprint) and all(
+        (entries.get(path) or {}).get("stat") == [mtime, size] for path, mtime, size in fingerprint
+    )
+
+
+def _refresh_roots(runs: Path, cache: Path) -> dict[str, Any]:
+    runs_real = real_path(str(runs))
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    with cache.with_suffix(".lock").open("a") as lock:
+        # Hundreds of workers log in at once when a run starts. Without the
+        # lock each login parses the manifests itself and memory runs out.
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        fingerprint = _fingerprint(_manifest_paths(runs))
+        old = _cached_roots(cache)
+        if _current(old, fingerprint):
+            return old
+        entries: dict[str, Any] = {}
+        for path, mtime, size in fingerprint:
+            entry = old.get(path)
+            if not entry or entry.get("stat") != [mtime, size]:
+                roots = _manifest_roots(Path(path), runs_real)
+                entry = {"stat": [mtime, size], "read": roots.read, "write": roots.write}
+            entries[path] = entry
+        partial = cache.with_suffix(".tmp")
+        try:
+            partial.write_text(json.dumps({"manifests": entries}), encoding="utf-8")
+            partial.replace(cache)
+        except OSError:
+            pass  # A full disk must not make the gate refuse every worker.
+        return entries
+
+
 def declared_roots(runs: Path) -> Roots:
     """Paths outside the runs directory that a run's manifest declares.
 
     Task inputs are readable and the directories of task outputs and
-    checkpoints are writable. Cached by the manifests' size and mtime.
+    checkpoints are writable. Cached per manifest by its size and mtime.
     """
-    manifests = _manifest_paths(runs)
-    fingerprint = _fingerprint(manifests)
     cache = cache_dir() / ROOTS_CACHE_NAME
-    try:
-        cached = json.loads(cache.read_text(encoding="utf-8"))
-        if cached.get("fingerprint") == fingerprint:
-            return Roots(read=list(cached["read"]), write=list(cached["write"]))
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
-
-    from .tasks import task_checkpoint_paths, task_outputs
-
-    runs_real = real_path(str(runs))
-    read: set[str] = set()
-    write: set[str] = set()
-    for path in manifests:
-        try:
-            manifest = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        for task in manifest.get("tasks") or []:
-            if not isinstance(task, dict):
-                continue
-            for item in task.get("inputs") or []:
-                if not isinstance(item, dict):
-                    continue
-                for key in ("source", "inventory_source", "path"):
-                    value = str(item.get(key) or "")
-                    if value:
-                        read.add(real_path(str(expand_path(value))))
-            try:
-                outputs = [*task_outputs(task, manifest), *task_checkpoint_paths(task, manifest)]
-            except (SystemExit, Exception):
-                outputs = []
-            for output in outputs:
-                write.add(real_path(str(output.parent)))
-    roots = Roots(
-        read=sorted(p for p in read if not under(p, runs_real) and p != "/"),
-        write=sorted(p for p in write if not under(p, runs_real) and p != "/"),
+    entries = _cached_roots(cache)
+    if not _current(entries, _fingerprint(_manifest_paths(runs))):
+        entries = _refresh_roots(runs, cache)
+    return Roots(
+        read=sorted({p for entry in entries.values() for p in entry["read"]}),
+        write=sorted({p for entry in entries.values() for p in entry["write"]}),
     )
-    try:
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_text(json.dumps({"fingerprint": fingerprint, "read": roots.read, "write": roots.write}), encoding="utf-8")
-    except OSError:
-        pass
-    return roots
 
 
 def allowed_roots(runs: Path | None = None) -> Roots:
@@ -330,6 +368,9 @@ def log_decision(worker: str, mode: str, command: str, decision: Decision, error
 
 
 def cmd_gate(args: argparse.Namespace) -> int:
+    from .capacity import prefer_oom_kill
+
+    prefer_oom_kill()  # Kept across exec, so it covers the request itself too.
     command = os.environ.get("SSH_ORIGINAL_COMMAND", "")
     worker = str(args.worker)
     mode = str(args.mode)
