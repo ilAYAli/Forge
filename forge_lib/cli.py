@@ -88,6 +88,8 @@ COMMAND_GROUPS = [
     ),
 ]
 
+INCLUDE_PAUSED_HELP = "Also use hosts paused with `forge worker set host:0`, which are skipped otherwise."
+
 RESERVED_COMMANDS = {
     "gate",
     "gate-serve",
@@ -419,6 +421,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=1800.0,
         help="Timeout for each host command (with --detach, for starting it).",
     )
+    shell.add_argument("--include-paused", action="store_true", help=INCLUDE_PAUSED_HELP)
     shell.set_defaults(func=cmd_sh)
 
     jobs = sub.add_parser(
@@ -457,6 +460,7 @@ def build_parser() -> argparse.ArgumentParser:
     sync.add_argument("--workers", help=WORKERS_ARG_HELP_WITH_DEFAULT)
     sync.add_argument("--jobs", type=int, default=4, help="Maximum hosts to synchronize concurrently.")
     sync.add_argument("--remote-timeout-seconds", type=float, default=1800.0, help="Timeout for each host.")
+    sync.add_argument("--include-paused", action="store_true", help=INCLUDE_PAUSED_HELP)
     sync.set_defaults(func=cmd_sync)
 
     template = sub.add_parser(
@@ -924,6 +928,7 @@ def build_parser() -> argparse.ArgumentParser:
     update.add_argument("--branch", default="main", help="Branch to update.")
     update.add_argument("--require-clean", action=argparse.BooleanOptionalAction, default=False, help="Require clean worktrees before updating.")
     update.add_argument("--timeout-seconds", type=float, default=300.0, help="Timeout per worker update.")
+    update.add_argument("--include-paused", action="store_true", help=INCLUDE_PAUSED_HELP)
     update.set_defaults(func=cmd_update)
 
     version = sub.add_parser(

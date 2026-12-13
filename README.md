@@ -301,6 +301,16 @@ and `--for` clears it automatically (the run's wait monitor does this). The
 limit is kept on the coordinator, not in `workers.json`, and `forge status`
 lists it with its `--reason`. With a run name only that run changes.
 
+A paused host (`host:0`) gets no work from any command: runs, `sh`, `sync` and
+`update` skip it and say so, even when it is named; `--include-paused` uses it
+anyway. `stop`, `drain`, `status`, `jobs` and `worker set` still reach it. A
+command run with `sh` on a limited host finds the limit in `FORGE_HOST_LIMIT`.
+
+A run names exact files: a link to a file beside it (`candidate` ->
+`engine_v2`) is replaced by that file's name, as it is on the coordinator when
+the run is planned. A link to another directory is kept, and each host follows
+its own.
+
 Changing a run resizes the host from its detected hardware (see
 [Capacity](#capacity)). Missing worker processes are started. Lowering the
 share drains the extra processes: they finish their current task, stop

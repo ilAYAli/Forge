@@ -182,6 +182,26 @@ def host_hold_limit(host: str) -> str | None:
     return str(hold["limit"]) if hold else None
 
 
+def skip_paused_workers(
+    workers: list[dict[str, Any]], *, include_paused: bool = False,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """The workers a command may use, and a line for each paused host left out."""
+    holds = {} if include_paused else active_holds()
+    kept: list[dict[str, Any]] = []
+    skipped: list[str] = []
+    for worker in workers:
+        host = str(worker.get("host") or "")
+        hold = holds.get(host)
+        if hold is None or _limit_rank(hold.get("limit"), None) > 0:
+            kept.append(worker)
+            continue
+        reason = str(hold.get("reason") or hold.get("owner") or "")
+        line = f"skipped {host}: paused" + (f" ({reason})" if reason else "")
+        if line not in skipped:
+            skipped.append(line)
+    return kept, skipped
+
+
 @_serialized
 def set_hold(
     host: str, limit: str, *, reason: str | None, seconds: float | None, by: str | None = None,

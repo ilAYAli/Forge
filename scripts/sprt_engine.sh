@@ -11,6 +11,22 @@ resolve_path() {
     fi
 }
 
+# The engine a path names, links resolved. When this host was paused while
+# candidate or reference was deployed, the link still names the engine from
+# before and .<link>.pending the deployed one, which the workers have. A link
+# changed after the note wins.
+resolve_engine() {
+    local path="$1" pending
+    pending="$(dirname "$path")/.$(basename "$path").pending"
+    if [[ -f "$pending" && -z "$(find "$path" -maxdepth 0 -newer "$pending" 2>/dev/null)" ]]; then
+        path="$(dirname "$path")/$(<"$pending")"
+        echo "$1 is to be $(basename "$path"); not built on this paused host" >&2
+        echo "$path"
+        return
+    fi
+    readlink -f "$path"
+}
+
 # A path as the user writes it: under $HOME it starts with ~.
 tilde() {
     local path="$1"
@@ -42,7 +58,7 @@ describe_engine() {
             labels=(main)
         fi
     fi
-    if [[ "$(basename "$(readlink -f "$HOME/assets/engines/reference")")" == "$name" ]]; then
+    if [[ "$(basename "$(resolve_engine "$HOME/assets/engines/reference" 2>/dev/null)")" == "$name" ]]; then
         labels+=(reference)
     fi
     if [[ ${#labels[@]} -gt 0 ]]; then
@@ -148,8 +164,8 @@ REFERENCE_NET=$(resolve_path nets "$REFERENCE_NET")
 BOOK=$HOME/assets/books/AntiDraw_V2.1/WOMP_Openings_V1/WOMP_V1_+150_+159/WOMP_V1_6mvs_big_+140_+169.epd
 # Symbolic links are resolved once here, so a queued run keeps the files it was
 # started with even if a link such as reference moves.
-REFERENCE=$(readlink -f "$REFERENCE")
-CANDIDATE=$(readlink -f "$CANDIDATE")
+REFERENCE=$(resolve_engine "$REFERENCE")
+CANDIDATE=$(resolve_engine "$CANDIDATE")
 CANDIDATE_NET=$(readlink -f "$CANDIDATE_NET")
 REFERENCE_NET=$(readlink -f "$REFERENCE_NET")
 BOOK=$(readlink -f "$BOOK")

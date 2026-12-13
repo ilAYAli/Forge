@@ -3,6 +3,10 @@
 # Builds in its own worktree, ~/code/chess/enyo-deploy: resetting the normal
 # checkout deleted uncommitted edits and left its main on a candidate, which
 # the next pull and push published.
+# A paused host (forge worker set host:0) does not build: it only notes which
+# engine the link should name, in ~/assets/engines/.<mode>.pending, so that
+# sprt_engine.sh on it does not test the engine from before. A limited host
+# builds with no more threads than its limit.
 # All hosts build concurrently. --detach returns at once with a job id; poll it
 # with `forge jobs <id>` (or `forge jobs last --wait`).
 # Usage: scripts/deploy_enyo.sh [<commit>] [--workers hosts] [--candidate|--reference] [--detach]
@@ -57,14 +61,35 @@ cd \"\$deploy_dir\"
 git checkout --quiet --force --detach $HASH
 git log -1 --format='==> %h %s'
 engines_dir=\$HOME/assets/engines
+pending=\"\$engines_dir/.$MODE.pending\"
 existing=\"\$engines_dir/enyo_\$(git rev-parse --short HEAD)\"
 if [ -x \"\$existing\" ]; then
     echo \"==> \$existing exists, skipping build\"
     ln -sfn \"\$existing\" \"\$engines_dir/$MODE\"
+    rm -f \"\$pending\"
     ls -l \"\$engines_dir/$MODE\"
     exit 0
 fi
-if output=\$(./scripts/deploy.sh --$MODE 2>&1); then rc=0; else rc=\$?; fi
+limit=\${FORGE_HOST_LIMIT:-100%}
+case \"\$limit\" in
+    0|0%)
+        mkdir -p \"\$engines_dir\"
+        basename \"\$existing\" > \"\$pending\"
+        echo \"==> paused: not built; $MODE is to be \$(cat \"\$pending\")\"
+        exit 0
+        ;;
+esac
+threads=\$(nproc 2>/dev/null || sysctl -n hw.logicalcpu)
+case \"\$limit\" in
+    *%) share=\${limit%\%}; jobs=\$((threads * \${share%.*} / 100)) ;;
+    *) jobs=\$limit ;;
+esac
+[ \"\$jobs\" -ge 1 ] || jobs=1
+[ \"\$jobs\" -le \"\$threads\" ] || jobs=\$threads
+# If memory runs out, the build goes before a training or a game does.
+{ echo 1000 > /proc/self/oom_score_adj; } 2>/dev/null || true
+# nproc, which deploy.sh asks, honours OMP_NUM_THREADS.
+if output=\$(OMP_NUM_THREADS=\$jobs nice -n 19 ./scripts/deploy.sh --$MODE 2>&1); then rc=0; else rc=\$?; fi
 printf '%s\\n' \"\$output\"
 if [ \"\$rc\" -ne 0 ]; then
     case \"\$output\" in
@@ -81,7 +106,8 @@ chmod +x \"\$tmp\"
 destination=\"\$engines_dir/enyo_\$resolved_hash\"
 mv -f \"\$tmp\" \"\$destination\"
 ln -sfn \"\$destination\" \"\$engines_dir/$MODE\"
+rm -f \"\$pending\"
 ls -l \"\$engines_dir/$MODE\"
 trap - EXIT"
 
-exec forge sh ${SH_ARGS[@]+"${SH_ARGS[@]}"} --remote-timeout-seconds 3600 "$CMD"
+exec forge sh --include-paused ${SH_ARGS[@]+"${SH_ARGS[@]}"} --remote-timeout-seconds 3600 "$CMD"

@@ -33,6 +33,31 @@ def one_slot_per_host_payload(workers_arg: str | None) -> dict[str, Any]:
     }
 
 
+HOST_LIMIT_ENV = "FORGE_HOST_LIMIT"
+
+
+def unpaused_workers(args: argparse.Namespace, workers: list[dict[str, Any]], *, label: str) -> list[dict[str, Any]]:
+    """Leave out paused hosts, and say so; exit if no host is left."""
+    from .holds import skip_paused_workers
+
+    kept, skipped = skip_paused_workers(workers, include_paused=bool(getattr(args, "include_paused", False)))
+    for line in skipped:
+        write_shell_stream(sys.stderr, f"{label}: {line}\n")
+    if not kept:
+        raise SystemExit(f"{label}: every selected host is paused; --include-paused uses them anyway")
+    return kept
+
+
+def command_with_host_limit(worker: dict[str, Any], command: str) -> str:
+    """Tell the command the host's limit, so a build can keep within it."""
+    from .holds import host_hold_limit
+
+    limit = host_hold_limit(worker_host(worker))
+    if limit is None:
+        return command
+    return f"export {HOST_LIMIT_ENV}={shlex.quote(limit)}\n{command}"
+
+
 def shell_worker_label(worker: dict[str, Any]) -> str:
     return str(worker.get("name") or worker_host(worker) or "local")
 
@@ -158,6 +183,7 @@ def run_on_hosts(
 def cmd_sh(args: argparse.Namespace) -> int:
     workers_payload = one_slot_per_host_payload(args.workers)
     workers = worker_records_from_payload(workers_payload, label="sh workers")
+    workers = unpaused_workers(args, workers, label="sh")
     command = home_relative_command(args.command)
     timeout = bounded_timeout(args.remote_timeout_seconds)
     jobs = shell_jobs_limit(args.jobs, len(workers))
@@ -173,7 +199,7 @@ def cmd_sh(args: argparse.Namespace) -> int:
     )
     for label, result in run_on_hosts(
         workers,
-        lambda worker: run_shell_host(worker, command, timeout=timeout, tracker=tracker),
+        lambda worker: run_shell_host(worker, command_with_host_limit(worker, command), timeout=timeout, tracker=tracker),
         jobs=jobs,
         tracker=tracker,
     ):
@@ -261,7 +287,6 @@ def start_detached_sh(
     jobs: int,
 ) -> int:
     job_id = new_sh_job_id()
-    script = detached_launch_script(job_id, command)
     tracker = ProcessTracker()
     started: dict[str, dict[str, Any]] = {}
     failed: dict[str, subprocess.CompletedProcess[str]] = {}
@@ -269,7 +294,12 @@ def start_detached_sh(
     by_label = dict(zip(labels, workers))
     for label, result in run_on_hosts(
         workers,
-        lambda worker: run_shell_host(worker, script, timeout=timeout, tracker=tracker),
+        lambda worker: run_shell_host(
+            worker,
+            detached_launch_script(job_id, command_with_host_limit(worker, command)),
+            timeout=timeout,
+            tracker=tracker,
+        ),
         jobs=jobs,
         tracker=tracker,
     ):
@@ -510,6 +540,7 @@ def cmd_sync(args: argparse.Namespace) -> int:
 
     workers_payload = one_slot_per_host_payload(args.workers)
     workers = worker_records_from_payload(workers_payload, label="sync workers")
+    workers = unpaused_workers(args, workers, label="sync")
     timeout = bounded_timeout(args.remote_timeout_seconds)
     jobs = shell_jobs_limit(args.jobs, len(workers))
     tracker = ProcessTracker()

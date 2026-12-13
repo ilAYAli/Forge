@@ -322,7 +322,12 @@ def cmd_update(args: argparse.Namespace) -> int:
     remote = str(args.remote)
     branch = str(args.branch or "main")
     timeout = max(0.0, float(args.timeout_seconds))
-    workers = update_workers_from_arg(args.workers, default_ok=True)
+    from .holds import skip_paused_workers
+
+    workers, skipped = skip_paused_workers(
+        update_workers_from_arg(args.workers, default_ok=True),
+        include_paused=bool(getattr(args, "include_paused", False)),
+    )
     failed = 0
 
     if args.all:
@@ -344,6 +349,8 @@ def cmd_update(args: argparse.Namespace) -> int:
             failed += 1
     commit = git_output(script_repo(), "rev-parse", "HEAD")
     print(f"target: {commit}")
+    for line in skipped:
+        print(line, file=sys.stderr)
     update_command = worker_update_script(
         commit=commit,
         remote=remote,
