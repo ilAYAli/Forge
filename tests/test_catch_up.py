@@ -64,7 +64,8 @@ class CatchUpTests(unittest.TestCase):
         self.assertEqual(["a", "b", "c"], self.hosts)
         self.assertIn("FORGE_HOST_LIMIT=0", dict(self.calls)["a"])
         self.sh("build v2")
-        self.assertEqual(["to catch up: a — engine"], catch_up.describe_waiting())
+        (line,) = status.host_limit_texts()
+        self.assertRegex(line, "^paused: a . training, .*, then catches up: engine$")
         self.worker_set("a:max")
         (host, command), = self.calls
         self.assertEqual("a", host)
@@ -99,7 +100,7 @@ class CatchUpTests(unittest.TestCase):
         with mock.patch.object(catch_up, "RETRY_SECONDS", 0.0):
             self.worker_set("a:max")
         self.assertEqual(1, len(self.calls))
-        self.assertEqual([], catch_up.describe_waiting())
+        self.assertEqual({}, catch_up.describe_waiting())
 
     def test_commands_run_in_order_and_one_failure_does_not_stop_the_next(self) -> None:
         script = catch_up.catch_up_script({

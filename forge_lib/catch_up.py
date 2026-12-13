@@ -133,8 +133,6 @@ def start_due() -> None:
         print(f"catch up: {exc}", file=sys.stderr, flush=True)
 
 
-def describe_waiting() -> list[str]:
-    return [
-        f"to catch up: {host} — {', '.join(sorted(named))}"
-        for host, named in sorted(waiting().items()) if named
-    ]
+def describe_waiting() -> dict[str, str]:
+    """What each host has waiting, as ``{host: "catches up: a, b"}``."""
+    return {host: f"catches up: {', '.join(sorted(named))}" for host, named in sorted(waiting().items()) if named}

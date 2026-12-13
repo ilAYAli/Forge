@@ -36,10 +36,15 @@ PROGRESS_GRAPH_SERIES_OPTION_KEYS = {
 
 
 def host_limit_texts() -> list[str]:
-    from .catch_up import describe_waiting
+    from .catch_up import describe_waiting, paused_hosts
     from .holds import active_owned_holds, describe_holds
 
-    return describe_holds(active_owned_holds()) + describe_waiting()
+    then = describe_waiting()
+    paused = paused_hosts()
+    return describe_holds(active_owned_holds(), then=then) + [
+        # The pause is over but the host could not be reached yet.
+        f"{host} {text}" for host, text in then.items() if host not in paused
+    ]
 
 def print_holds() -> None:
     texts = host_limit_texts()
