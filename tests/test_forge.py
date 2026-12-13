@@ -4899,7 +4899,7 @@ console.log(JSON.stringify(orderDashboardRuns([
         self.assertTrue(manifest["name"].startswith("sprt-enyo_637c4be-256-"))
         self.assertIn(f"--candidate {target_arg}", manifest["tasks"][0]["command"])
 
-    def test_sprt_template_records_link_targets_without_changing_commands(self) -> None:
+    def test_sprt_template_uses_link_targets_in_commands(self) -> None:
         with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
             root = Path(tmp)
             (root / "enyo-28.1.3.nn").write_bytes(b"net")
@@ -4921,9 +4921,9 @@ console.log(JSON.stringify(orderDashboardRuns([
             )
             manifest = forge.expand_template("sprt", template_path, template, params)
 
-        self.assertEqual("enyo-28.1.3.nn", manifest["template"]["resolved_names"]["reference_net"])
-        self.assertNotIn("candidate_net", manifest["template"]["resolved_names"])
-        self.assertIn(link_arg, manifest["tasks"][0]["command"])
+        self.assertTrue(manifest["template"]["parameters"]["reference_net"].endswith("/enyo-28.1.3.nn"))
+        self.assertNotIn(link_arg, manifest["tasks"][0]["command"])
+        self.assertIn("/enyo-28.1.3.nn", manifest["tasks"][0]["command"])
 
     def test_sprt_template_rejects_unknown_arguments_before_creating_run(self) -> None:
         template_path = ROOT / "templates" / "sprt.template.json"

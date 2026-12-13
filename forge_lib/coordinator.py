@@ -141,14 +141,14 @@ def _stage_shared_home_files(args: argparse.Namespace, host: str) -> None:
 
     A shared-home path names the same file on every host, and the coordinator
     is where workers get it; a net trained here is otherwise missing there.
-    An executable that differs is left alone, since engines are built per
-    host; any other file that differs is an error, so the wrong net is never
+    An executable is left alone, missing or different, since engines are
+    built per host; any other file that differs is an error, so the wrong net is never
     tested.
     """
     home = expand_path("~")
     for value in _shared_home_values(args):
         local = expand_path(value)
-        if not local.is_file():
+        if not local.is_file() or os.access(local, os.X_OK):
             continue
         try:
             relative = local.relative_to(home)
@@ -164,7 +164,7 @@ def _stage_shared_home_files(args: argparse.Namespace, host: str) -> None:
             raise RuntimeError(result.stderr.strip() or f"could not check {value} on the coordinator")
         remote_sha = result.stdout.split()[0] if result.stdout.split() else ""
         if remote_sha:
-            if remote_sha == _sha256(local) or os.access(local, os.X_OK):
+            if remote_sha == _sha256(local):
                 continue
             raise RuntimeError(f"{value}: the coordinator has a different file; not overwritten")
         result = run_process_command_with_retries(

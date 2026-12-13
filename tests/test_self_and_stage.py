@@ -107,6 +107,10 @@ class StageSharedHomeTests(unittest.TestCase):
         self.run_with({"enyo_abc": "0" * 64, "enyo-9.9.9.nn": coordinator._sha256(self.net)})
         self.assertFalse([c for c in self.calls if c[0] == "rsync"])
 
+    def test_engine_missing_on_the_coordinator_is_not_copied(self) -> None:
+        self.run_with({"enyo-9.9.9.nn": coordinator._sha256(self.net)})
+        self.assertFalse([c for c in self.calls if c[0] == "rsync"])
+
     def test_non_template_command_stages_nothing(self) -> None:
         self.assertEqual(coordinator._shared_home_values(argparse.Namespace(subcommand="status")), [])
 

@@ -507,11 +507,43 @@ def resolve_worker_path_symlink(path: Path) -> Path:
         return path.resolve(strict=False)
     return path
 
+def resolve_sibling_link(path: Path) -> Path:
+    """The file a link in the same directory names, e.g. candidate -> enyo_1234abc.
+
+    Such a link can name another file on each worker, so a run keeps the exact
+    name as it is on the coordinator when planned. A link out of its directory
+    (stockfish -> ~/.local/bin/stockfish) is worker-local and kept.
+
+    ``.<link>.pending`` beside the link holds the name it would have if this
+    host had not been paused when that file was deployed; the file is then
+    missing here but on the workers. A link changed after the note wins.
+    """
+    for _ in range(16):
+        pending = path.with_name(f".{path.name}.pending")
+        try:
+            noted = pending.stat().st_mtime_ns
+            newer = path.is_symlink() and path.lstat().st_mtime_ns > noted
+            name = "" if newer else pending.read_text(encoding="utf-8").strip()
+        except (OSError, ValueError):
+            name = ""
+        if name and Path(name).name == name:
+            path = path.with_name(name)
+            continue
+        try:
+            target = path.parent / os.readlink(path)
+        except OSError:
+            return path
+        if os.path.realpath(target.parent) != os.path.realpath(path.parent):
+            return path
+        path = path.with_name(target.name)
+    return path
+
+
 def resolved_link_names(template: dict[str, Any], params: dict[str, Any]) -> dict[str, str]:
     """The basenames that shared-home links point at when a run is planned.
 
-    Commands keep such links because a link can be worker-local (stockfish ->
-    ~/.local/bin/stockfish); the run records what each one named here, so a
+    Commands keep only worker-local links (stockfish -> ~/.local/bin/stockfish,
+    see resolve_sibling_link); the run records what each one named here, so a
     result is reported against the file played, not the link's name.
     """
     specs = template.get("parameters")
@@ -549,8 +581,7 @@ def worker_path_parameter(
             if not preserve_symlink:
                 local = resolve_worker_path_symlink(local)
             local = local / directory_executable
-    if not preserve_symlink:
-        local = resolve_worker_path_symlink(local)
+    local = resolve_sibling_link(local) if preserve_symlink else resolve_worker_path_symlink(local)
     value = str(local)
     home = str(Path.home())
     if value == home:
