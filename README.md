@@ -306,6 +306,14 @@ A paused host (`host:0`) gets no work from any command: runs, `sh`, `sync` and
 anyway. `stop`, `drain`, `status`, `jobs` and `worker set` still reach it. A
 command run with `sh` on a limited host finds the limit in `FORGE_HOST_LIMIT`.
 
+`forge sh --catch-up NAME '<command>'` also runs on paused hosts, with
+`FORGE_HOST_LIMIT=0`, where the command should do no more than take a note. It
+runs there again, as a detached job, when the pause ends. A paused host
+missing from `--workers` is included if all the others are named, and a newer
+command with the same NAME replaces the waiting one. `forge status` lists what
+waits. A pause that runs out by itself is noticed by the next run or
+`worker set`.
+
 A run names exact files: a link to a file beside it (`candidate` ->
 `engine_v2`) is replaced by that file's name, as it is on the coordinator when
 the run is planned. A link to another directory is kept, and each host follows

@@ -183,8 +183,18 @@ def run_on_hosts(
 def cmd_sh(args: argparse.Namespace) -> int:
     workers_payload = one_slot_per_host_payload(args.workers)
     workers = worker_records_from_payload(workers_payload, label="sh workers")
-    workers = unpaused_workers(args, workers, label="sh")
     command = home_relative_command(args.command)
+    catch_up_name = getattr(args, "catch_up", None)
+    if catch_up_name:
+        from .catch_up import add_paused_workers, keep, start_due
+
+        fleet = worker_records_from_payload(one_slot_per_host_payload(None), label="sh workers")
+        workers = add_paused_workers(workers, fleet)
+        for host in keep(catch_up_name, workers, command):
+            write_shell_stream(sys.stderr, f"sh: {host} is paused; runs this again when its pause ends\n")
+        start_due()  # a pause that ended meanwhile
+    else:
+        workers = unpaused_workers(args, workers, label="sh")
     timeout = bounded_timeout(args.remote_timeout_seconds)
     jobs = shell_jobs_limit(args.jobs, len(workers))
     if getattr(args, "detach", False):

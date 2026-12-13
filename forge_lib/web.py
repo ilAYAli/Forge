@@ -18,7 +18,13 @@ from .reports import (
     SPRT_DEFAULT_TC_FILTER,
     sprt_score_report,
 )
-from .status import PROGRESS_GRAPH_VERSION, configured_coordinator_runs, format_status_values, parse_timestamp_epoch
+from .status import (
+    PROGRESS_GRAPH_VERSION,
+    configured_coordinator_runs,
+    coordinator_host_is_local,
+    format_status_values,
+    parse_timestamp_epoch,
+)
 from .tasks import parse_coordinator, shell_join
 
 _ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
@@ -3310,10 +3316,21 @@ def _collect_coordinator_status_payload(
     return data
 
 
+def _coordinator_runs_are_local(coordinator_runs: str) -> bool:
+    """On the coordinator itself both are the same runs; asking once is enough."""
+    host, runs_path = parse_coordinator(coordinator_runs)
+    if host and not coordinator_host_is_local(host):
+        return False
+    return Path(runs_path).expanduser().resolve() == runs_dir().resolve()
+
+
 def _collect_live_status_payload() -> dict[str, Any]:
     """Collect only live/queued status; history has its own paginated API."""
     coordinator_runs = configured_coordinator_runs()
-    if coordinator_runs:
+    if coordinator_runs and _coordinator_runs_are_local(coordinator_runs):
+        data = _collect_local_status_payload()
+        data["coordinator"] = coordinator_runs
+    elif coordinator_runs:
         local_payload = _collect_local_status_payload()
         if _status_payload_has_current_run(local_payload):
             data = local_payload

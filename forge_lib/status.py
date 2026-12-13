@@ -36,17 +36,16 @@ PROGRESS_GRAPH_SERIES_OPTION_KEYS = {
 
 
 def host_limit_texts() -> list[str]:
+    from .catch_up import describe_waiting
     from .holds import active_owned_holds, describe_holds
 
-    return describe_holds(active_owned_holds())
+    return describe_holds(active_owned_holds()) + describe_waiting()
 
 def print_holds() -> None:
-    from .holds import active_owned_holds, describe_holds
-
-    holds = active_owned_holds()
-    if holds:
+    texts = host_limit_texts()
+    if texts:
         print("host limits:")
-        for text in describe_holds(holds):
+        for text in texts:
             print(f"  {text}")
     for line in speed_run_lines():
         print(line)
@@ -666,6 +665,48 @@ def run_manifest_has_attention_state(manifest: dict[str, Any]) -> bool:
         return True
     return False
 
+def load_idle_run_summary(path: Path, *, lease_seconds: int, attention_only: bool) -> dict[str, Any] | None:
+    """A run's summary for ``status --json``, from the status cache if nothing changed.
+
+    A run without activity comes back as its finished JSON entry, also under
+    ``status_payload``, without its rows and manifest.
+    """
+    from . import status_cache
+
+    if attention_only and not run_dir_has_attention_state(path.parent):
+        return None
+    stamp = status_cache.run_stamp(path.parent, lease_seconds)
+    payload, payload_age = status_cache.load(path.parent, stamp)
+    if payload is None:
+        summary = load_run_summary_from_manifest(
+            path, lease_seconds=lease_seconds, attention_only=attention_only, include_completed_progress=False,
+        )
+        if (
+            summary is None or stamp is None or run_active_count(summary) > 0
+            or any(process["state"] != "stale" for process in summary["worker_processes"])
+            or run_queue_requested(summary) or isinstance(summary.get("launch"), dict)
+        ):
+            return summary
+        payload = run_status_payload(summary)
+        # Reading the run may have written its own caches; then the next one stores.
+        if status_cache.run_stamp(path.parent, lease_seconds) == stamp:
+            status_cache.store(path.parent, stamp, payload)
+    else:
+        # Workers that died without a goodbye only grow older; the unassigned
+        # ones follow the fleet's configuration and holds, not the run.
+        processes = payload["worker_processes"]
+        for process in processes:
+            for key in ("state_age_s", "heartbeat_age_s"):
+                process[key] = round(process[key] + payload_age, 1)
+        payload["sections"]["workers"]["processes"] = processes
+        unassigned = unassigned_worker_rows(processes)
+        slots = sum(configured_worker_slots(worker) for worker in unassigned)
+        payload["unassigned_workers"] = unassigned
+        payload["unassigned_worker_slots"] = slots
+        payload["sections"]["unassigned"] = {"count": slots, "workers": unassigned}
+    return {**payload, "status_payload": payload}
+
+
 def load_run_summaries(
     *,
     lease_seconds: int,
@@ -674,6 +715,11 @@ def load_run_summaries(
 ) -> list[dict[str, Any]]:
     summaries = []
     for path in run_manifest_paths():
+        if not include_completed_progress:
+            summary = load_idle_run_summary(path, lease_seconds=lease_seconds, attention_only=attention_only)
+            if summary is not None:
+                summaries.append(summary)
+            continue
         summary = load_run_summary_from_manifest(
             path,
             lease_seconds=lease_seconds,
@@ -1976,6 +2022,8 @@ def print_status_commands(summary: dict[str, Any], *, indent: str = "") -> None:
             print(f"{indent}command: {command}")
 
 def run_status_payload(summary: dict[str, Any]) -> dict[str, Any]:
+    if isinstance(summary.get("status_payload"), dict):
+        return summary["status_payload"]
     counts = summary["counts"]
     fields = run_display_fields(summary)
     active_summary = active_worker_summary(summary)

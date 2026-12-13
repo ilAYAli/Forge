@@ -5,8 +5,10 @@
 # the next pull and push published.
 # A paused host (forge worker set host:0) does not build: it only notes which
 # engine the link should name, in ~/assets/engines/.<mode>.pending, so that
-# sprt_engine.sh on it does not test the engine from before. A limited host
-# builds with no more threads than its limit.
+# sprt_engine.sh on it does not test the engine from before, and Forge builds
+# it there when the pause ends. That includes a paused host left out of
+# --workers, if all the others are in it. A limited host builds with no more
+# threads than its limit.
 # All hosts build concurrently. --detach returns at once with a job id; poll it
 # with `forge jobs <id>` (or `forge jobs last --wait`).
 # Usage: scripts/deploy_enyo.sh [<commit>] [--workers hosts] [--candidate|--reference] [--detach]
@@ -110,4 +112,4 @@ rm -f \"\$pending\"
 ls -l \"\$engines_dir/$MODE\"
 trap - EXIT"
 
-exec forge sh --include-paused ${SH_ARGS[@]+"${SH_ARGS[@]}"} --remote-timeout-seconds 3600 "$CMD"
+exec forge sh --catch-up "enyo-$MODE" ${SH_ARGS[@]+"${SH_ARGS[@]}"} --remote-timeout-seconds 3600 "$CMD"

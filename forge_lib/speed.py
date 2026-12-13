@@ -510,8 +510,10 @@ def forge_tasks_on(host: str) -> int:
 
 def apply_hold(host: str) -> None:
     """Make the active run follow the host's holds now (drains; never kills a task)."""
+    from .catch_up import start_due
     from .workers import apply_hold_to_active_run
 
+    start_due()
     try:
         apply_hold_to_active_run(host, force=False, lease_seconds=600, label="speed", add_missing=True)
     except SystemExit:

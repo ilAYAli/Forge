@@ -4028,17 +4028,20 @@ def forward_to_coordinator(command: list[str]) -> int | None:
     return result.returncode
 
 def release_expired_holds(*, lease_seconds: int) -> None:
+    from .catch_up import start_due
     from .holds import expire_holds
 
     for host in expire_holds():
         print(f"worker set: {host} limit expired; full capacity", flush=True)
         apply_hold_to_active_run(host, force=False, lease_seconds=lease_seconds, label="worker set", add_missing=True)
+    start_due()
 
 def set_host_limit(args: argparse.Namespace) -> int:
     """``worker set host:N`` without a run: the host's limit for every run.
 
     Stored as a hold on the coordinator; ``host:max`` (100%) clears it.
     """
+    from .catch_up import start_due
     from .holds import active_holds, clear_hold, describe_hold, expire_holds, owner_for, parse_duration, set_hold
 
     host, _, utilization = parse_inline_worker_spec(str(args.worker))
@@ -4060,12 +4063,14 @@ def set_host_limit(args: argparse.Namespace) -> int:
             print(f"worker set: {describe_hold(host, remaining)} still applies", flush=True)
         else:
             print(f"worker set: {host} full capacity" + ("" if cleared else " (no limit was set)"), flush=True)
+        start_due()
         return apply_hold_to_active_run(host, force=False, lease_seconds=args.lease_seconds,
                                         label="worker set", add_missing=True)
     seconds = parse_duration(args.duration) if getattr(args, "duration", None) else None
     hold = set_hold(host, utilization, reason=reason, seconds=seconds,
                     by=getattr(args, "by", None))
     print(f"worker set: {describe_hold(host, hold)}", flush=True)
+    start_due()
     return apply_hold_to_active_run(host, force=bool(getattr(args, "force", False)), lease_seconds=args.lease_seconds,
                                     label="worker set", add_missing=False)
 

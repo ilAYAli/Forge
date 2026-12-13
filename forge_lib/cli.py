@@ -422,6 +422,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Timeout for each host command (with --detach, for starting it).",
     )
     shell.add_argument("--include-paused", action="store_true", help=INCLUDE_PAUSED_HELP)
+    shell.add_argument(
+        "--catch-up",
+        metavar="NAME",
+        help="run on paused hosts too, with FORGE_HOST_LIMIT=0, and again when their pause ends; "
+        "replaces an earlier command of that NAME. Includes paused hosts missing from --workers "
+        "if it has all the others",
+    )
     shell.set_defaults(func=cmd_sh)
 
     jobs = sub.add_parser(

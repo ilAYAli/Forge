@@ -182,6 +182,10 @@ def host_hold_limit(host: str) -> str | None:
     return str(hold["limit"]) if hold else None
 
 
+def limit_is_pause(limit: Any) -> bool:
+    return _limit_rank(limit, None) <= 0
+
+
 def skip_paused_workers(
     workers: list[dict[str, Any]], *, include_paused: bool = False,
 ) -> tuple[list[dict[str, Any]], list[str]]:
@@ -192,7 +196,7 @@ def skip_paused_workers(
     for worker in workers:
         host = str(worker.get("host") or "")
         hold = holds.get(host)
-        if hold is None or _limit_rank(hold.get("limit"), None) > 0:
+        if hold is None or not limit_is_pause(hold.get("limit")):
             kept.append(worker)
             continue
         reason = str(hold.get("reason") or hold.get("owner") or "")
