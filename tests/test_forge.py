@@ -14136,6 +14136,27 @@ console.log(JSON.stringify(orderDashboardRuns([
             places=9,
         )
 
+    def test_sprt_band_starts_without_a_shard_interval(self) -> None:
+        from forge_lib import status
+
+        pairs = ["0-0-1-0-0"] * 24 + ["0-1-0-0-0", "0-0-1-0-0", "0-0-0-1-0"]
+        manifest = {
+            "kind": "sprt",
+            "tasks": [{"id": f"t{i}", "progress": {"unit": "games", "total": 2}} for i in range(len(pairs))],
+        }
+        rows = [
+            {"id": f"t{i}", "state": "done", "progress_data": {
+                "kind": "metadata", "done": 2,
+                "fields": {"elo": "0.0", "ci": "nan", "llr": "0.0", "pentanomial": pair},
+            }}
+            for i, pair in enumerate(pairs)
+        ]
+        offsets = {f"t{i}": ("games", 2 * i) for i in range(len(pairs))}
+        graph = status.run_progress_graph_from_rows(manifest, rows, offsets, {"games": 2 * len(pairs)})
+        points = {series["name"]: series["points"] for series in graph["series"]}
+        self.assertEqual([50.0, 52.0, 54.0], [point["x"] for point in points["ci"]])
+        self.assertEqual([50.0, 52.0, 54.0], [point["x"] for point in points["elo"]])
+
     def test_pentanomial_ci_pools_one_pair_shards(self) -> None:
         from forge_lib.status import pentanomial_elo_ci
 

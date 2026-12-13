@@ -3781,9 +3781,13 @@ def run_progress_graph_from_rows(
             x_name = "global_done" if spec["x"] == "done" and "global_done" in graph_data else spec["x"]
             x = progress_numeric_value(x_name, graph_data, fields)
             y = progress_numeric_value(spec["field"], graph_data, fields)
+            field_name = str(spec["field"]).lower()
+            if is_sprt and field_name == "ci" and x is not None and "pentanomial" in fields:
+                # A 2-game shard has no interval of its own, but the pooled
+                # pairs do; waiting for a shard that has one hid the start.
+                sprt_series_names.setdefault(spec["name"], field_name)
             if x is None or y is None:
                 continue
-            field_name = str(spec["field"]).lower()
             if is_conversion and field_name in {"output_rate", "rate"}:
                 conversion_series_names.add(spec["name"])
                 continue
