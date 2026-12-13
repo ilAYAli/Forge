@@ -325,12 +325,15 @@ def _limit_text(limit: Any) -> str:
     return f"limited to {text}"
 
 
-def describe_holds(holds: dict[str, dict[str, Any]], now: float | None = None) -> list[str]:
+def describe_holds(
+    holds: dict[str, dict[str, Any]], now: float | None = None, *, then: dict[str, str] | None = None,
+) -> list[str]:
     """One line per group of hosts with the same limit, reason, origin and end.
 
     Several hosts are often limited together (``worker set a,b,c:0``); listing
     each with its own copy of the reason and time is unreadable.  Takes
     ``{host: hold}`` or, to list every owner's hold, ``{host: {owner: hold}}``.
+    ``then`` says what a host does when its pause ends.
     """
     now = time.time() if now is None else now
     entries: list[tuple[str, dict[str, Any]]] = []
@@ -353,10 +356,11 @@ def describe_holds(holds: dict[str, dict[str, Any]], now: float | None = None) -
             str(hold.get("by") or ""),
             None if since is None else time.strftime("%H:%M", time.localtime(float(since))),
             None if until is None else max(0, int((float(until) - now) // 60)),
+            (then or {}).get(host, "") if limit_is_pause(hold.get("limit")) else "",
         )
         groups.setdefault(key, []).append(host)
     lines = []
-    for (limit, reason, by, since, minutes), hosts in groups.items():
+    for (limit, reason, by, since, minutes, after), hosts in groups.items():
         details = [reason] if reason else []
         origin = " ".join(part for part in (
             f"since {since}" if since is not None else "",
@@ -366,6 +370,8 @@ def describe_holds(holds: dict[str, dict[str, Any]], now: float | None = None) -
             details.append(origin)
         if minutes is not None:
             details.append(f"ends in {minutes // 60}h{minutes % 60:02d}m")
+        if after:
+            details.append(f"then {after}")
         text = f"{_limit_text(limit)}: {', '.join(hosts)}"
         if details:
             text += f" \u2014 {', '.join(details)}"
