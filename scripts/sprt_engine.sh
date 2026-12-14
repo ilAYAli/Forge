@@ -1,6 +1,21 @@
 #! /bin/bash
 set -euo pipefail
 
+# A released engine may be given by version: 0.1 or enyo_0.1 is the binary
+# of the commit its tag v0.1 names.
+resolve_release() {
+    local name=$1 tag hash
+    if [[ "$name" =~ ^(.*/)?(enyo_)?v?([0-9]+(\.[0-9]+)+)$ ]]; then
+        tag=refs/tags/v${BASH_REMATCH[3]}
+        name=${BASH_REMATCH[1]}
+        git -C "$ENYO" fetch -q origin "$tag:$tag" 2>/dev/null || true
+        hash=$(git -C "$ENYO" rev-parse -q --verify "$tag^{commit}") \
+            || { echo "Error: no release ${tag##*/}" >&2; return 1; }
+        name+=enyo_$(git -C "$ENYO" rev-parse --short "$hash")
+    fi
+    echo "$name"
+}
+
 resolve_path() {
     local directory="$1"
     local path="$2"
@@ -154,6 +169,8 @@ if [[ -n "$NODES" && ( -n "$CANDIDATE_TC" || -n "$REFERENCE_TC" ) ]]; then
     exit 2
 fi
 
+REFERENCE=$(resolve_release "$REFERENCE")
+CANDIDATE=$(resolve_release "$CANDIDATE")
 REFERENCE=$(resolve_path engines "$REFERENCE")
 CANDIDATE=$(resolve_path engines "$CANDIDATE")
 CANDIDATE_NET=$(resolve_path nets "$CANDIDATE_NET")

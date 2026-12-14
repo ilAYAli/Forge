@@ -11,11 +11,12 @@
 # threads than its limit.
 # All hosts build concurrently. --detach returns at once with a job id; poll it
 # with `forge jobs <id>` (or `forge jobs last --wait`).
-# Usage: scripts/deploy_enyo.sh [<commit>] [--workers hosts] [--candidate|--reference] [--detach]
+# A released version (0.1) stands for the commit its tag v0.1 names.
+# Usage: scripts/deploy_enyo.sh [<commit|version>] [--workers hosts] [--candidate|--reference] [--detach]
 set -euo pipefail
 
 usage() {
-    echo "Usage: $0 [<commit>] [--workers hosts] [--candidate|--reference] [--detach]" >&2
+    echo "Usage: $0 [<commit|version>] [--workers hosts] [--candidate|--reference] [--detach]" >&2
     exit 1
 }
 
@@ -23,6 +24,12 @@ HASH="HEAD"
 if [[ $# -gt 0 && "$1" != --* ]]; then
     HASH="$1"
     shift
+fi
+if [[ "$HASH" =~ ^v?([0-9]+(\.[0-9]+)+)$ ]]; then
+    tag=v${BASH_REMATCH[1]}
+    git -C ~/code/chess/enyo fetch -q origin "refs/tags/$tag:refs/tags/$tag" || true
+    HASH=$(git -C ~/code/chess/enyo rev-parse -q --verify "refs/tags/$tag^{commit}") \
+        || { echo "error: no release $tag" >&2; exit 1; }
 fi
 [[ "$HASH" == "HEAD" || "$HASH" =~ ^[0-9a-fA-F]{4,40}$ ]] || { echo "error: '$HASH' is not a commit hash" >&2; exit 1; }
 

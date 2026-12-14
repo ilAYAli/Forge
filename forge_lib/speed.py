@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .core import expand_path, read_json, runs_dir, script_path, write_json
+from .engine_names import hash_name, with_versions
 
 SPEED_DIR_NAME = "_speed"
 STATE_NAME = "speed.json"
@@ -349,7 +350,8 @@ def host_label(name: str, host: dict[str, Any]) -> str:
 
 def format_report(state: dict[str, Any]) -> str:
     lines = [
-        f"speed {state.get('name')}: {state.get('reference')} (ref) vs {state.get('candidate')} (cand)",
+        f"speed {state.get('name')}: {with_versions(str(state.get('reference')))} (ref)"
+        f" vs {with_versions(str(state.get('candidate')))} (cand)",
         f"  {state.get('nodes')} nodes, {state.get('runs')} runs x {state.get('rounds')} rounds"
         + (f", {state.get('subject')}" if state.get("subject") else ""),
         f"  status: {state.get('status')}" + (f" ({state['error']})" if state.get("error") else ""),
@@ -401,8 +403,8 @@ def speed_status_payloads(max_age_seconds: float = 86400.0) -> list[dict[str, An
         payloads.append({
             "name": name,
             "status": state.get("status"),
-            "reference": state.get("reference"),
-            "candidate": state.get("candidate"),
+            "reference": with_versions(str(state.get("reference") or "")),
+            "candidate": with_versions(str(state.get("candidate") or "")),
             "subject": state.get("subject"),
             "created_epoch": state.get("created_epoch"),
             "finished_epoch": state.get("finished_epoch"),
@@ -931,6 +933,7 @@ def cmd_speed(args: argparse.Namespace) -> int:
         return 0
     if not args.reference or not args.candidate:
         raise SystemExit("speed: give --reference and --candidate")
+    args.reference, args.candidate = hash_name(args.reference), hash_name(args.candidate)
     hosts = [host.strip() for host in str(args.hosts).split(",") if host.strip()]
     preflight(hosts, [args.reference, args.candidate])
     run_dir = create_speed_run(args)

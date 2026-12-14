@@ -11,6 +11,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from .core import *
+from .engine_names import with_versions
 from .reports import (
     SPRT_DEFAULT_ENGINE_FILTER,
     SPRT_DEFAULT_REFERENCE_ENGINE,
@@ -3432,6 +3433,8 @@ def _compact_web_api_run(run: dict[str, Any]) -> dict[str, Any]:
         for key, value in run.items()
         if key in _WEB_API_RUN_FIELDS
     }
+    if isinstance(compact.get("comment"), str):
+        compact["comment"] = with_versions(compact["comment"])
     if "progress_graph" in compact:
         limit = _WEB_GRAPH_POINTS if run.get("state") in {"current", "stopping"} else _WEB_HISTORY_GRAPH_POINTS
         compact["progress_graph"] = _compact_web_graph(compact["progress_graph"], limit)

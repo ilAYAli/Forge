@@ -6,6 +6,7 @@ import shlex
 import tempfile
 
 from .config import *
+from .engine_names import hash_path
 from .manifest import *
 from .labeling import attach_label_task_inputs, build_inventory
 from .task_inputs import attach_pgn_task_inputs
@@ -518,6 +519,7 @@ def resolve_sibling_link(path: Path) -> Path:
     host had not been paused when that file was deployed; the file is then
     missing here but on the workers. A link changed after the note wins.
     """
+    path = hash_path(path)
     for _ in range(16):
         pending = path.with_name(f".{path.name}.pending")
         try:

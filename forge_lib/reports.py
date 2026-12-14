@@ -7,6 +7,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from .engine_names import hash_name, with_versions
 from .status import SPRT_DB_PATH
 
 
@@ -105,6 +106,8 @@ def sprt_score_report(
     candidate_filter_value, candidate_terms = parse_filter(candidate_net)
     engine_filter_value, engine_terms = parse_filter(engine)
     reference_engine_value, reference_engine_terms = parse_filter(reference_engine)
+    engine_terms = [(excluded, hash_name(term)) for excluded, term in engine_terms]
+    reference_engine_terms = [(excluded, hash_name(term)) for excluded, term in reference_engine_terms]
     tc_value, tc_terms = parse_filter(tc, SPRT_DEFAULT_TC_FILTER, basename=False)
 
     # Filters on the result itself, before a row is turned around.
@@ -213,6 +216,10 @@ def sprt_score_report(
         rows = [dict(row) for row in connection.execute(query, params)]
     finally:
         connection.close()
+    for row in rows:
+        for side in ("candidate", "reference"):
+            if row[side]:
+                row[side] = with_versions(row[side])
     return {
         "template": "sprt",
         "report": "score",

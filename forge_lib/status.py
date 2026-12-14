@@ -7,6 +7,7 @@ import sqlite3
 from .calibration import adaptive_blended_throughput, adaptive_rate_warmup_units
 from .config import config_workers_path, default_notify_command, speedup_single_host_workers
 from .core import *
+from .engine_names import with_versions
 from .manifest import *
 from .tasks import *
 
@@ -2146,7 +2147,7 @@ def run_comment_field(summary: dict[str, Any]) -> str:
     metadata = summary.get("metadata")
     if not isinstance(metadata, dict):
         return ""
-    comment = str(metadata.get("comment") or "").strip()
+    comment = with_versions(str(metadata.get("comment") or "").strip())
     if comment:
         return '"' + comment.replace("\\", "\\\\").replace('"', '\\"') + '"'
     return ""

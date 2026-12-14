@@ -136,6 +136,8 @@ forge jobs <id> --log worker1   # full output from one host
 ```
 
 `scripts/deploy_enyo.sh <commit> --reference --detach` deploys Enyo this way.
+A released version (`0.1`) stands for its commit, there and in `sprt_engine.sh`;
+Forge shows the engine as `enyo_0.1` but files, run names and sprt.db keep the hash.
 
 ## Start Work
 

@@ -17,7 +17,7 @@ usage: scripts/git_rename.sh -m "NEW SUBJECT" COMMIT [--branch BRANCH] [--allow-
 
 The first form rewrites COMMIT and all its descendants on origin/BRANCH (the
 only remote branch containing COMMIT unless --branch is given). Rewriting main
-needs --allow-main. --dry-run prints the hash map and stops before pushing.
+needs --allow-main. A commit up to a released one (tag v*) is refused. --dry-run prints the hash map and stops before pushing.
 A commit that is also on another remote branch keeps its binary; the new
 hash gets a copy. The second form redoes the binary step for a worker that
 was offline.
@@ -185,6 +185,14 @@ while IFS= read -r c; do
     OLD+=("$c")
 done < <(git rev-list --reverse "$PARENT..$TIP")
 test "${OLD[0]}" = "$COMMIT" || die "$COMMIT_ARG is not on the first-parent line of $BRANCH"
+
+# A published tag never moves: rewriting its commit would leave the release
+# outside the branch. Tags are read from the remote, the checkout may lack them.
+git fetch -q "$REMOTE" 'refs/tags/v*:refs/tags/v*'
+for c in "${OLD[@]}"; do
+    released=$(git tag --points-at "$c" --list 'v[0-9]*' | tr '\n' ' ')
+    test -z "$released" || die "${c:0:$SHORT} is released as ${released% }; it and the commits before it stay as they are"
+done
 
 # A binary must not be renamed while Forge still has games for it.
 busy=
