@@ -483,6 +483,11 @@ no inbound traffic. On the coordinator:
    EC2 *Running On-Demand Standard instances* (or *Spot Instance Requests*) in
    the region, in vCPUs.
 
+The coordinator must be logged in to the tailnet the key was created in;
+otherwise instances boot but are never found. Forge remembers the tailnet a key
+last worked in and refuses to launch from another one. A launch that fails is
+shown as a `limited:` line for the run in `forge status` and the web page.
+
 The first launch creates a `forge-cloud` security group without inbound rules,
 an SSH key the instances use to reach the coordinator (`~/.ssh/forge_cloud`,
 accepted only from Tailscale addresses), and an `Include` of

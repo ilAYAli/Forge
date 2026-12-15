@@ -5660,24 +5660,28 @@ def active_status_sort_key(row: dict[str, Any]) -> tuple[int, float, tuple[bool,
     return (3, 0.0, status_value_key(row["index"]))
 
 def run_limit_lines(summary: dict[str, Any]) -> list[str]:
-    """``limited:`` lines for host limits that affect an active run.
+    """``limited:`` lines for host limits and failed cloud launches that affect an active run.
 
     Shows the host's slots in this run against its full capacity for the
     run's task, so a slow run explains itself.
     """
     from .capacity import read_cached_hardware, resolve_slots
+    from .cloud import problem_texts
     from .holds import active_holds
     from .workers import worker_records_from_payload
 
     holds = active_holds()
     manifest = summary.get("manifest")
-    if not holds or not manifest:
+    if not manifest:
         return []
+    cloud_lines = [f"limited: {text}" for text in problem_texts(Path(str(manifest)).parent)]
+    if not holds:
+        return cloud_lines
     snapshot = Path(str(manifest)).parent / RUN_WORKERS_NAME
     try:
         records = worker_records_from_payload(read_json(snapshot), label=str(snapshot), allow_empty=True)
     except (OSError, ValueError, SystemExit):
-        return []
+        return cloud_lines
     by_host = {str(record.get("host")): record for record in records}
     task = next(
         (record["capacity"].get("task") for record in records if isinstance(record.get("capacity"), dict)),
@@ -5703,7 +5707,7 @@ def run_limit_lines(summary: dict[str, Any]) -> list[str]:
         if hold.get("until_epoch") is not None:
             detail += f", ends {time.strftime('%H:%M', time.localtime(float(hold['until_epoch'])))}"
         lines.append(f"limited: {host} {slots}" + (f" of {full}" if full is not None else "") + f" ({detail})")
-    return lines
+    return lines + cloud_lines
 
 def print_status_details(
     summary: dict[str, Any],

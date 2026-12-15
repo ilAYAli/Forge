@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ["FORGE_CONFIG"] = os.path.join(tempfile.mkdtemp(prefix="forge-test-config-"), "config.yml")
 
-from forge_lib import cloud, config, workers  # noqa: E402
+from forge_lib import cloud, config, status, workers  # noqa: E402
 
 C7A = {
     "c7a.large": {"vcpus": 2, "cores": 2},
@@ -251,6 +251,7 @@ class ScaleTests(unittest.TestCase):
             mock.patch.object(cloud, "drain"),
             mock.patch.object(cloud, "set_ssh_host"),
             mock.patch.object(cloud, "bring_up", return_value=True),
+            mock.patch.object(cloud, "check_tailnet"),
         ]
         self.mocks = [patch.start() for patch in patches]
         for patch in patches:
@@ -435,6 +436,100 @@ class BringUpTests(unittest.TestCase):
                 mock.patch.object(cloud, "join_run", return_value=True):
             self.assertTrue(cloud.bring_up(cloud.Pool(name="aws"), instance, "r", log=lambda _m: None))
         self.assertFalse(provision.call_args.kwargs["pool_engines"])
+
+
+class TailnetTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.run_dir = self.root / "r"
+        self.run_dir.mkdir()
+        key = self.root / "tailscale.key"
+        key.write_text("secret-key\n", encoding="utf-8")
+        self.pool = cloud.Pool(name="aws", tailscale_key=str(key), boot_timeout_seconds=0)
+        self.instance = cloud.Instance(id="i-1", name="aws-1", type="c7a.large", state="running", run="r",
+                                       lifecycle="on-demand", launched="t")
+        for patch in (mock.patch.object(cloud, "cache_dir", return_value=self.root),
+                      mock.patch.object(cloud, "run_dir_for_name", return_value=self.run_dir),
+                      mock.patch.object(cloud, "terminate"),
+                      mock.patch.object(cloud, "set_ssh_host")):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def on_tailnet(self, name: str, state: str = "Running", stable_id: str | None = None):
+        return mock.patch.object(cloud, "tailscale_status", return_value={
+            "BackendState": state, "CurrentTailnet": {"MagicDNSSuffix": name, "StableID": stable_id or f"id-{name}"}})
+
+    def test_a_renamed_tailnet_is_the_same_tailnet(self) -> None:
+        with self.on_tailnet("old.ts.net", stable_id="T1"):
+            cloud.remember_tailnet(self.pool)
+        with self.on_tailnet("renamed.ts.net", stable_id="T1"):
+            cloud.check_tailnet(self.pool)
+
+    def test_missing_quota_is_reported(self) -> None:
+        for cores in (None, 64):
+            with mock.patch.object(cloud, "instance_types", return_value=C7A), \
+                    mock.patch.object(cloud, "list_instances", return_value=[]), \
+                    mock.patch.object(cloud, "free_vcpus", return_value=0), \
+                    mock.patch.object(cloud, "launch") as launch:
+                self.assertEqual(cloud.scale(self.pool, "r", cores, log=lambda _m: None), 1)
+                launch.assert_not_called()
+                self.assertIn("no free on-demand quota", cloud.problem_texts(self.run_dir)[0])
+                self.assertEqual(cloud.scale(self.pool, "r", 0, log=lambda _m: None), 0)
+            self.assertEqual(cloud.problem_texts(self.run_dir), [])
+
+    def test_refuses_a_key_from_another_tailnet(self) -> None:
+        with self.on_tailnet("old.ts.net"):
+            cloud.check_tailnet(self.pool)  # unknown key: nothing to compare
+            cloud.remember_tailnet(self.pool)
+            cloud.check_tailnet(self.pool)
+        self.assertNotIn("secret-key", (self.root / "cloud" / "tailnets.json").read_text(encoding="utf-8"))
+        with self.on_tailnet("new.ts.net"):
+            with self.assertRaisesRegex(cloud.CloudError, "new.ts.net.*belongs to old.ts.net"):
+                cloud.check_tailnet(self.pool)
+            Path(self.pool.tailscale_key).write_text("replaced", encoding="utf-8")
+            cloud.check_tailnet(self.pool)
+
+    def test_refuses_when_tailscale_is_not_connected(self) -> None:
+        with self.on_tailnet("", "NeedsLogin"), self.assertRaisesRegex(cloud.CloudError, "NeedsLogin"):
+            cloud.check_tailnet(self.pool)
+
+    def test_mismatch_launches_nothing_and_is_reported(self) -> None:
+        with self.on_tailnet("old.ts.net"):
+            cloud.remember_tailnet(self.pool)
+        with self.on_tailnet("new.ts.net"), \
+                mock.patch.object(cloud, "instance_types", return_value=C7A), \
+                mock.patch.object(cloud, "list_instances", return_value=[]), \
+                mock.patch.object(cloud, "free_vcpus", return_value=192), \
+                mock.patch.object(cloud, "launch") as launch:
+            with self.assertRaises(cloud.CloudError):
+                cloud.scale(self.pool, "r", None, log=lambda _m: None)
+            launch.assert_not_called()
+            summary = {"manifest": str(self.run_dir / "manifest.json")}
+            with mock.patch("forge_lib.holds.active_holds", return_value={}):
+                lines = status.run_limit_lines(summary)
+            self.assertEqual(len(lines), 1)
+            self.assertRegex(lines[0], r"^limited: aws \(cloud launch failed \d\d:\d\d: .*old\.ts\.net")
+            cloud.scale(self.pool, "r", 0, log=lambda _m: None)
+            self.assertEqual(cloud.problem_texts(self.run_dir), [])
+
+    def test_unseen_instance_names_the_tailnet_and_another_joining_keeps_it(self) -> None:
+        with self.on_tailnet("new.ts.net"):
+            self.assertFalse(cloud.bring_up(self.pool, self.instance, "r", log=lambda _m: None))
+        self.assertIn("never appeared on this host's tailnet (new.ts.net)", cloud.problem_texts(self.run_dir)[0])
+        with mock.patch.object(cloud, "wait_ready", return_value="100.1.1.1"), \
+                mock.patch.object(cloud, "provision"), \
+                mock.patch.object(cloud, "run_is_live", return_value=True), \
+                mock.patch.object(cloud, "join_run", return_value=True):
+            other = cloud.Instance(id="i-2", name="aws-2", type="c7a.large", state="running", run="r",
+                                   lifecycle="on-demand", launched="t")
+            self.assertTrue(cloud.bring_up(self.pool, other, "r", log=lambda _m: None))
+        self.assertEqual(len(cloud.problem_texts(self.run_dir)), 1)
+        cloud.clear_problems("r", "aws-eu")
+        self.assertEqual(len(cloud.problem_texts(self.run_dir)), 1)
+        cloud.clear_problems("r", "aws")
+        self.assertEqual(cloud.problem_texts(self.run_dir), [])
 
 
 if __name__ == "__main__":

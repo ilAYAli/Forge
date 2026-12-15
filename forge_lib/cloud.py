@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -425,6 +426,59 @@ def tailscale_peer(name: str) -> tuple[str, bool] | None:
     return None
 
 
+def tailnet_name(status: dict[str, Any]) -> str:
+    return str((status.get("CurrentTailnet") or {}).get("MagicDNSSuffix") or "")
+
+
+def tailnet_id(status: dict[str, Any]) -> str:
+    return str((status.get("CurrentTailnet") or {}).get("StableID") or "")
+
+
+def _tailnet_record(pool: Pool) -> tuple[Path, str]:
+    key = expand_path(pool.tailscale_key).read_text(encoding="utf-8").strip()
+    return pool.state_dir / "tailnets.json", hashlib.sha256(key.encode()).hexdigest()[:16]
+
+
+def check_tailnet(pool: Pool) -> None:
+    """Refuse a launch whose instances this host could never see.
+
+    An auth key does not say which tailnet it belongs to, so the tailnet is the
+    one where an instance started with this key was last reached.
+    """
+    status = tailscale_status()
+    state = str(status.get("BackendState") or "unknown")
+    if state != "Running":
+        raise CloudError(f"Tailscale on this host is not connected ({state}); run: sudo tailscale up")
+    try:
+        path, key = _tailnet_record(pool)
+        known = read_json(path)[key]
+        known_id, known_name = known["id"], known["name"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return
+    # The stable ID, not the DNS name: a tailnet can be renamed.
+    current = tailnet_id(status)
+    if current and known_id != current:
+        raise CloudError(f"this host is on tailnet {tailnet_name(status)}, but {pool.tailscale_key} belongs to "
+                         f"{known_name}; log in to {known_name} (sudo tailscale login) or replace the key")
+
+
+def remember_tailnet(pool: Pool) -> None:
+    """Record that instances started with the pool's key appear on this host's tailnet."""
+    try:
+        status = tailscale_status()
+        current = {"id": tailnet_id(status), "name": tailnet_name(status)}
+        path, key = _tailnet_record(pool)
+        try:
+            known = read_json(path)
+        except (OSError, ValueError):
+            known = {}
+        if current["id"] and known.get(key) != current:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            write_json(path, {**known, key: current})
+    except (CloudError, OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        pass  # only an aid for the next launch
+
+
 def security_group(pool: Pool) -> str:
     data = aws(pool, "ec2", "describe-security-groups", "--filters", f"Name=group-name,Values={SG_NAME}")
     groups = data.get("SecurityGroups") or []
@@ -572,15 +626,22 @@ def rsync(sources: list[str], destination: str, *extra: str) -> None:
 
 def wait_ready(pool: Pool, instance: Instance, *, log: Callable[[str], None]) -> str:
     deadline = time.monotonic() + pool.boot_timeout_seconds
+    seen = False
     while time.monotonic() < deadline:
         peer = tailscale_peer(instance.name)
+        seen = seen or peer is not None
         if peer and peer[1]:
             probe = subprocess.run(["ssh", *SSH_OPTS, f"{pool.user}@{peer[0]}", f"test -f {READY_FILE}"],
                                    capture_output=True, timeout=30)
             if probe.returncode == 0:
+                remember_tailnet(pool)
                 return peer[0]
         time.sleep(5)
-    raise CloudError(f"{instance.name}: not ready after {pool.boot_timeout_seconds}s")
+    reason = "on the tailnet, but setup did not finish or SSH failed"
+    if not seen:
+        reason = (f"never appeared on this host's tailnet ({tailnet_name(tailscale_status()) or 'unknown'}); "
+                  f"check that {pool.tailscale_key} is valid and from that tailnet")
+    raise CloudError(f"not ready after {pool.boot_timeout_seconds}s: {reason}")
 
 
 _engine_locks: dict[str, threading.Lock] = {}
@@ -816,6 +877,40 @@ def run_lock(run: str):
     return handle
 
 
+def set_problem(run: str, pool_name: str, text: str, *, source: str = "launch") -> None:
+    """Record why a run lacks cloud workers, for ``forge status``.
+
+    ``source`` is the instance, or "launch" when none was started: each has its
+    own file, so one worker joining does not hide another's failure.
+    """
+    path = run_dir_for_name(run) / f"cloud-problem.{pool_name}.{source}.json"
+    try:
+        if path.parent.is_dir():
+            write_json(path, {"pool": pool_name, "problem": text, "at_epoch": time.time()})
+    except OSError:
+        pass
+
+
+def clear_problems(run: str, pool_name: str) -> None:
+    try:
+        for path in run_dir_for_name(run).glob(f"cloud-problem.{pool_name}.*.json"):
+            path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def problem_texts(run_dir: Path) -> list[str]:
+    texts = []
+    for path in sorted(run_dir.glob("cloud-problem.*.json")):
+        try:
+            item = read_json(path)
+            at = time.strftime("%H:%M", time.localtime(float(item["at_epoch"])))
+            texts.append(f"{item['pool']} (cloud launch failed {at}: {item['problem']})")
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return texts
+
+
 def forge_cli(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run([sys.executable, str(script_path()), *args], capture_output=True, text=True,
                           stdin=subprocess.DEVNULL)
@@ -889,8 +984,11 @@ def bring_up(pool: Pool, instance: Instance, run: str, *, log: Callable[[str], N
             return False
         if join_run(pool, instance, run, log=log):
             return True
+        problem = "could not join the run"
     except (CloudError, OSError, subprocess.SubprocessError) as exc:
-        log(f"{instance.name}: {exc}")
+        problem = str(exc)
+        log(f"{instance.name}: {problem}")
+    set_problem(run, pool.name, f"{instance.name}: {problem}", source=instance.name)
     log(f"{instance.name}: terminating {instance.id}")
     try:
         terminate(pool, [instance.id])
@@ -906,6 +1004,18 @@ def drain(instance: Instance, run: str) -> None:
 
 def scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None] = print) -> int:
     """Bring a run's cloud capacity in this pool to ``cores`` (None: as much as the quota allows)."""
+    try:
+        return _scale(pool, run, cores, log=log)
+    except (CloudError, OSError, subprocess.SubprocessError) as exc:
+        set_problem(run, pool.name, str(exc))
+        raise
+
+
+def _scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None]) -> int:
+    requested_zero = cores == 0
+    if requested_zero:
+        clear_problems(run, pool.name)
+    no_quota = f"no free {pool.market} quota in {pool.region}"
     types = instance_types(pool)
     with run_lock(run):
         current = list_instances(pool, run)
@@ -930,6 +1040,10 @@ def scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None]
                 + " ".join(item.name for item in removed))
             return 0
         if cores == have:
+            if have == 0 and not requested_zero:  # aws:max without any free quota
+                log(f"cloud: {run} {pool.name}: {no_quota}")
+                set_problem(run, pool.name, no_quota)
+                return 1
             log(f"cloud: {run} {pool.name} cores={have} unchanged")
             return 0
         vcpus_per_core = max(info["vcpus"] // max(1, info["cores"]) for info in types.values())
@@ -939,6 +1053,7 @@ def scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None]
             log(f"cloud: quota allows {available} more {pool.market} cores (asked for {wanted})")
             wanted = available
         if wanted <= 0:
+            set_problem(run, pool.name, no_quota)
             return 1
         plan = plan_instances(wanted, types)
         if sum(types[name]["cores"] for name in plan) > available:
@@ -946,8 +1061,11 @@ def scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None]
             plan.sort(key=lambda name: types[name]["cores"])
             plan.pop(0)
         if not plan:
+            set_problem(run, pool.name, f"{no_quota} for the smallest {pool.family} instance")
             return 1
+        check_tailnet(pool)
         launched = launch(pool, plan, run)
+        clear_problems(run, pool.name)
         log(f"cloud: {run} {pool.name} cores={have}->{have + sum(types[i.type]['cores'] for i in launched)}; "
             "starting " + " ".join(f"{i.name}({i.type})" for i in launched))
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(launched))) as executor:
