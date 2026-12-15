@@ -303,6 +303,11 @@ and `--for` clears it automatically (the run's wait monitor does this). The
 limit is kept on the coordinator, not in `workers.json`, and `forge status`
 lists it with its `--reason`. With a run name only that run changes.
 
+When a limit ends, is cleared or is raised, the live run adds the host, also if it
+was not among the run's workers. A host that is not ready yet, for example still
+building an engine it missed while paused, is tried again every two minutes for half
+an hour.
+
 A paused host (`host:0`) gets no work from any command: runs, `sh`, `sync` and
 `update` skip it and say so, even when it is named; `--include-paused` uses it
 anyway. `stop`, `drain`, `status`, `jobs` and `worker set` still reach it. A

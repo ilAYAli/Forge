@@ -5836,6 +5836,7 @@ def _cmd_wait(args: argparse.Namespace) -> int:
     deadline = time.monotonic() + args.timeout_seconds if args.timeout_seconds > 0 else None
     notify_command = getattr(args, "notify_command", None) or default_notify_command()
     last_line = ""
+    limit_follower: Any = None
     worker_redeploy_at: dict[str, float] = {}
     worker_redeploy_history: dict[str, list[float]] = {}
     worker_redeploy_given_up: set[str] = set()
@@ -5986,9 +5987,16 @@ def _cmd_wait(args: argparse.Namespace) -> int:
         if counts["done"] == total:
             return finish("run_done", "ok", 0, manifest)
         try:
-            from .workers import release_expired_holds
+            from .workers import LimitFollower
 
-            release_expired_holds(lease_seconds=args.lease_seconds)
+            if limit_follower is None:
+                limit_follower = LimitFollower(manifest_path.parent.name, lease_seconds=args.lease_seconds)
+            limit_follower.follow(can_launch=(
+                counts["pending"] > 0
+                and not run_queue_requested(summary)
+                and not stop_requested(manifest)
+                and not worker_deploy_launching(summary)
+            ))
         except Exception as exc:  # a broken holds file must not stop the run
             print(f"wait: hold expiry failed: {exc}", file=sys.stderr)
         active = counts["running"] + counts["claimed"] + counts["stale"]

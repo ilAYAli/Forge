@@ -182,6 +182,10 @@ def host_hold_limit(host: str) -> str | None:
     return str(hold["limit"]) if hold else None
 
 
+def limit_rank(limit: Any) -> float:
+    return _limit_rank(limit, None)
+
+
 def limit_is_pause(limit: Any) -> bool:
     return _limit_rank(limit, None) <= 0
 

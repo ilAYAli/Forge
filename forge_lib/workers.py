@@ -3990,13 +3990,15 @@ def run_host_utilization(workers_path: Path, host: str) -> str | None:
             return str(record.get("utilization") or DEFAULT_UTILIZATION)
     return None
 
-def apply_hold_to_active_run(host: str, *, force: bool, lease_seconds: int, label: str, add_missing: bool) -> int:
+def apply_hold_to_active_run(host: str, *, force: bool, lease_seconds: int, label: str, add_missing: bool,
+                             run_name: str | None = None) -> int:
     """Re-resolve a host in the active run so a new or released hold takes effect."""
-    try:
-        run_name = single_active_local_run_name(lease_seconds=lease_seconds)
-    except SystemExit:
-        print(f"{label}: no active run; applies to the next run")
-        return 0
+    if run_name is None:
+        try:
+            run_name = single_active_local_run_name(lease_seconds=lease_seconds)
+        except SystemExit:
+            print(f"{label}: no active run; applies to the next run")
+            return 0
     _, _, workers_path = materialized_run_paths(run_dir_for_name(run_name), label=run_name)
     utilization = run_host_utilization(workers_path, host)
     if utilization is None and not add_missing:
@@ -4027,14 +4029,81 @@ def forward_to_coordinator(command: list[str]) -> int | None:
         print(result.stderr, end="", file=sys.stderr)
     return result.returncode
 
-def release_expired_holds(*, lease_seconds: int) -> None:
-    from .catch_up import start_due
-    from .holds import expire_holds
+class LimitFollower:
+    """Gives a live run the hosts whose limit ended or was raised.
 
-    for host in expire_holds():
-        print(f"worker set: {host} limit expired; full capacity", flush=True)
-        apply_hold_to_active_run(host, force=False, lease_seconds=lease_seconds, label="worker set", add_missing=True)
-    start_due()
+    Whoever ends a limit (a command, its lease, another run) may fail to add
+    the host: it can still be building the engine it missed while paused.  So
+    the run's monitor compares the limits with those it last saw and tries
+    until the host has joined.
+    """
+
+    GRACE_SECONDS = 30.0  # the command that released the host adds it itself
+    RETRY_SECONDS = 120.0
+    MAX_ATTEMPTS = 15
+
+    def __init__(self, run_name: str, *, lease_seconds: int) -> None:
+        self.run_name = run_name
+        self.lease_seconds = lease_seconds
+        self.path = run_dir_for_name(run_name) / "followed-limits.json"
+        self.seen = self._load()
+        self.due: dict[str, float] = {}
+        self.attempts: dict[str, int] = {}
+
+    def _load(self) -> dict[str, str]:
+        """Limits a previous monitor of this run saw, so a restart misses no release."""
+        try:
+            limits = read_json(self.path).get("limits")
+        except (AttributeError, OSError, SystemExit, ValueError):
+            return {}
+        return {str(host): str(limit) for host, limit in limits.items()} if isinstance(limits, dict) else {}
+
+    def _settle(self, host: str, limit: str | None) -> None:
+        self.due.pop(host, None)
+        self.attempts.pop(host, None)
+        if limit is None:
+            self.seen.pop(host, None)
+        else:
+            self.seen[host] = limit
+
+    def follow(self, *, can_launch: bool, now: float | None = None) -> None:
+        from .catch_up import start_due
+        from .holds import active_holds, expire_holds, limit_rank
+
+        now = time.time() if now is None else now
+        expired = set(expire_holds())
+        start_due()
+        current = {host: str(hold["limit"]) for host, hold in active_holds().items()}
+        before = dict(self.seen)
+        for host in sorted({*self.seen, *current, *expired}):
+            limit = current.get(host)
+            old = self.seen.get(host)
+            if old is None and host not in expired:
+                self._settle(host, limit)
+                continue
+            if limit is not None and old is not None and limit_rank(limit) <= limit_rank(old):
+                self._settle(host, limit)
+                continue
+            if host not in self.due:
+                if old is None:
+                    self.seen[host] = "0"  # expired before this monitor saw it
+                self.due[host] = now if host in expired else now + self.GRACE_SECONDS
+            if not can_launch or now < self.due[host]:
+                continue
+            what = "has no limit any more" if limit is None else f"may use {limit}"
+            print(f"wait: {host} {what}; adding it to {self.run_name}", flush=True)
+            if apply_hold_to_active_run(host, force=False, lease_seconds=self.lease_seconds, label="wait",
+                                        add_missing=True, run_name=self.run_name) == 0:
+                self._settle(host, limit)
+                continue
+            self.attempts[host] = self.attempts.get(host, 0) + 1
+            if self.attempts[host] >= self.MAX_ATTEMPTS:
+                print(f"wait: {host} could not join after {self.attempts[host]} attempts; giving up", flush=True)
+                self._settle(host, limit)
+                continue
+            self.due[host] = now + self.RETRY_SECONDS
+        if self.seen != before:
+            write_json(self.path, {"limits": self.seen})
 
 def set_host_limit(args: argparse.Namespace) -> int:
     """``worker set host:N`` without a run: the host's limit for every run.
