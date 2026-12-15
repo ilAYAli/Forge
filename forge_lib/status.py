@@ -2084,6 +2084,7 @@ def run_status_payload(summary: dict[str, Any]) -> dict[str, Any]:
             "active": {
                 "count": active_process_count,
                 "tasks": copy.deepcopy(summary["active"]),
+                "hosts": copy.deepcopy(summary.get("host_totals", {})),
                 "processes": copy.deepcopy(active_processes),
                 "fields": active_fields,
                 "summary": active_worker_summary_payload(summary),
@@ -5111,6 +5112,46 @@ def task_heartbeat_progress_data(manifest: dict[str, Any], task: dict[str, Any])
             pass
     return normalize_progress_data(progress_data)
 
+def process_host(process: str) -> str:
+    return re.sub(r"#\d+$", "", process)
+
+def done_payload_process(payload: dict[str, Any]) -> str:
+    worker = payload.get("worker")
+    details = worker if isinstance(worker, dict) else {"name": worker}
+    return str(payload.get("worker_id") or details.get("process_id") or details.get("name") or "")
+
+def active_host_totals(
+    host_rows: dict[str, list[dict[str, Any]]],
+    host_done: dict[str, dict[str, int]],
+    active: list[dict[str, Any]],
+    manifest_kind: str,
+) -> dict[str, dict[str, Any]]:
+    """What each machine now at work has done in this run, its current tasks included.
+
+    Only machines that have finished a task are listed: short tasks report
+    nothing until they end, so the current ones alone say little.
+    """
+    totals: dict[str, dict[str, Any]] = {}
+    for host in {process_host(str(row.get("worker_id") or row.get("worker") or "")) for row in active}:
+        rows = host_rows.get(host, [])
+        finished = sum(row["state"] == "done" for row in rows)
+        done = host_done.get(host, {})
+        if not finished or len(done) != 1:
+            continue
+        unit, count = next(iter(done.items()))
+        # The run's own formulas, so a machine's numbers compare with the header's.
+        fields = sprt_aggregate_fields({"rows": rows, "metadata": {"kind": manifest_kind}})
+        totals[host] = {
+            "unit": unit,
+            "done": count,
+            "finished_tasks": finished,
+            "fields": {
+                key: value.rstrip("%") if key in {"los", "draw"} else value
+                for key, _, value in (field.partition("=") for field in fields)
+            },
+        }
+    return totals
+
 def status_summary(
     manifest: dict[str, Any],
     *,
@@ -5169,6 +5210,9 @@ def status_summary(
     completed_task_epochs: list[float] = []
     # Done tasks that were cancelled unplayed (an SPRT stopped at a bound).
     soft_cancelled_ids: set[str] = set()
+    done_processes: dict[str, str] = {}
+    host_rows: dict[str, list[dict[str, Any]]] = {}
+    host_done: dict[str, dict[str, int]] = {}
     # (completed epoch, process, units) per finished task, for throughput.
     completion_events: dict[str, list[tuple[float, str, int]]] = {}
     now_epoch = epoch()
@@ -5235,6 +5279,8 @@ def status_summary(
             if fast_states.get(str(task["id"])) != "done":
                 continue
             payload = task_done_payload(manifest, task)
+            if isinstance(payload, dict):
+                done_processes[str(task["id"])] = done_payload_process(payload)
             if isinstance(payload, dict) and (payload.get("soft_cancel") or payload.get("skipped")):
                 soft_cancelled_ids.add(str(task["id"]))
             elapsed = payload.get("elapsed_s") if isinstance(payload, dict) else None
@@ -5348,6 +5394,8 @@ def status_summary(
         output_rate = progress_output_rate(progress_data, running_elapsed_seconds(running_payload))
         if isinstance(progress_data, dict) and output_rate is not None:
             progress_data = {**progress_data, "output_rate": output_rate}
+        host = process_host(worker_id or done_processes.get(str(task["id"]), "") or worker)
+        host_units = 0
         if config_progress is not None and state == "done":
             unit, task_total = config_progress
             if include_completed_progress:
@@ -5368,11 +5416,13 @@ def status_summary(
             else:
                 completed = task_total
             progress_done[unit] = progress_done.get(unit, 0) + completed
+            host_units = completed
         if progress_data is not None and config_progress is not None and state in {"fail", "pending"}:
             unit, task_total = config_progress
             observed = progress_data.get("done")
             if isinstance(observed, int) and observed > 0:
                 progress_done[unit] = progress_done.get(unit, 0) + min(observed, task_total)
+                host_units = min(observed, task_total)
         progress_rate = progress_data.get("rate") if isinstance(progress_data, dict) else None
         progress_done_value = progress_data.get("done") if isinstance(progress_data, dict) else None
         needs_fallback_rate = (
@@ -5472,6 +5522,14 @@ def status_summary(
             if output_rate is not None:
                 worker_rates[key] = worker_rates.get(key, 0.0) + output_rate
         rows.append(row)
+        # An SPSA task reports the whole run's iterations, not its own games.
+        if host and state != "pending" and config_progress is not None and manifest_kind != "spsa":
+            unit = config_progress[0]
+            if state in {"running", "claimed", "stale"} and isinstance(progress_data, dict):
+                host_units = int(progress_data.get("done") or 0)
+            host_rows.setdefault(host, []).append(row)
+            units = host_done.setdefault(host, {})
+            units[unit] = units.get(unit, 0) + host_units
 
         if state in {"done", "fail", "stale"}:
             key = worker or "unknown"
@@ -5545,6 +5603,7 @@ def status_summary(
         "throughput": throughput,
         "groups": groups,
         "active": active,
+        "host_totals": active_host_totals(host_rows, host_done, active, manifest_kind),
         "pending": pending,
         "pending_groups": pending_groups,
         "rows": rows,

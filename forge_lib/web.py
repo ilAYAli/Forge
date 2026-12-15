@@ -1042,55 +1042,6 @@ _HTML = r"""<!DOCTYPE html>
     }
     setInterval(tickEtas, 1000);
 
-    // Match results of several processes, pooled from their games like the
-    // run's own totals (sprt_aggregate_fields in status.py).
-    function pooledMatchFields(data) {
-      const counts = (key, separator, length) => {
-        const rows = data.filter(pd => pd.done > 0)
-          .map(pd => String(pd.fields?.[key] ?? '').split(separator))
-          .filter(parts => parts.length === length && parts.every(part => /^\d+$/.test(part)));
-        return rows.length ? rows.reduce((sum, parts) => sum.map((n, i) => n + Number(parts[i])), Array(length).fill(0)) : null;
-      };
-      const wdl = counts('wdl', '/', 3);
-      const games = wdl ? wdl[0] + wdl[1] + wdl[2] : 0;
-      if (!games) return {};
-      const elo = score => 400 * Math.log10(score / (1 - score));
-      const score = (wdl[0] + wdl[1] / 2) / games;
-      const fields = {draw: (100 * wdl[1] / games).toFixed(1)};
-      if (score === 0.5) fields.los = '50.0';
-      fields.elo = score <= 0 ? '-inf' : score >= 1 ? 'inf' : elo(score).toFixed(1);
-
-      const llrs = data.map(pd => String(firstProgressField(pd, ['llr', 'LLR'])).match(/^([-+]?[\d.]+)(?:\/([\d.]+))?/)).filter(Boolean);
-      if (llrs.length) {
-        const llr = llrs.reduce((sum, m) => sum + Number(m[1]), 0);
-        const bounds = new Set(llrs.map(m => m[2]));
-        const bound = bounds.size === 1 ? Number(llrs[0][2]) : 0;
-        fields.llr = llr.toFixed(2) + (bound > 0 ? `/${bound.toFixed(2)} (${(100 * llr / bound).toFixed(0)}%)` : '');
-      }
-
-      // As for a run: an uneven score has no los without a spread between game pairs.
-      const pairs = counts('pentanomial', '-', 5);
-      const n = pairs ? pairs.reduce((a, b) => a + b, 0) : 0;
-      if (n >= 2) {
-        const mean = pairs.reduce((sum, count, i) => sum + count * i / 4, 0) / n;
-        const variance = pairs.reduce((sum, count, i) => sum + count * (i / 4 - mean) ** 2, 0) / (n - 1);
-        if (mean > 0 && mean < 1 && variance > 0) {
-          const error = Math.sqrt(variance / n) * 400 / (Math.LN10 * mean * (1 - mean));
-          fields.elo = elo(mean).toFixed(1);
-          fields.ci = (1.96 * error).toFixed(1);
-          fields.los = (100 * normalCdf(elo(mean) / error)).toFixed(1);
-        }
-      }
-      return fields;
-    }
-
-    function normalCdf(z) {  // Abramowitz & Stegun 26.2.17
-      const t = 1 / (1 + 0.2316419 * Math.abs(z));
-      const tail = Math.exp(-z * z / 2) / Math.sqrt(2 * Math.PI)
-        * t * (0.319381530 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))));
-      return z >= 0 ? 1 - tail : tail;
-    }
-
     // "1,3,7-9", cut short when a machine has many; the tooltip has it all.
     function shortRanges(values, limit = 20) {
       const text = fmtRanges(values);
@@ -1098,7 +1049,7 @@ _HTML = r"""<!DOCTYPE html>
     }
 
     // One machine's processes as a single row.
-    function hostTotal(tasks, sharedProgress) {
+    function hostTotal(tasks, sharedProgress, finished) {
       const data = tasks.map(t => t.progress_data).filter(Boolean);
       const sum = (rows, key) => {
         const values = rows.map(pd => pd[key]).filter(v => typeof v === 'number');
@@ -1111,8 +1062,12 @@ _HTML = r"""<!DOCTYPE html>
       const last = etas[0]?.progress_data;
       // A process has no rate until its first result; count it at its estimate.
       const rates = data.map(pd => ({rate: pd.rate > 0 ? pd.rate : pd.calibrated_rate}));
-      const total = {output: sum(data, 'output'), rate: sum(rates, 'rate'), fields: pooledMatchFields(data)};
-      if (units.size === 1) {
+      const total = {output: sum(data, 'output'), rate: sum(rates, 'rate'), fields: finished?.fields || {}};
+      if (finished) {
+        // Short tasks report nothing until they end: show all it has done in the run.
+        total.unit = finished.unit;
+        total.done = finished.done;
+      } else if (units.size === 1) {
         total.unit = [...units][0];
         // Every SPSA process reports the progress of the whole run.
         const best = counted.reduce((a, b) => b.done > a.done ? b : a);
@@ -1132,8 +1087,8 @@ _HTML = r"""<!DOCTYPE html>
       };
     }
 
-    function renderHostRow(host, tasks, cols, open, sharedProgress) {
-      const total = hostTotal(tasks, sharedProgress);
+    function renderHostRow(host, tasks, cols, open, sharedProgress, finished) {
+      const total = hostTotal(tasks, sharedProgress, finished);
       const pd = total.progress_data;
       const numbers = tasks.map(t => Number(String(t.worker_id || '').match(/#(\d+)$/)?.[1] ?? 1));
       const shards = tasks.map(t => Number(t.index));
@@ -1142,7 +1097,7 @@ _HTML = r"""<!DOCTYPE html>
           + `${total.states ? ` [${esc(total.states)}]` : ''}</span>`, host],
         label: [esc(total.label), total.label],
         shard: [esc(shortRanges(shards)), Math.min(...shards)],
-        progress: [pd.unit ? esc(`${pd.unit}=${pd.done}/${pd.total}`) : '', pd.done ?? ''],
+        progress: [pd.unit ? esc(`${pd.unit}=${pd.done}` + (pd.total != null ? `/${pd.total}` : '')) : '', pd.done ?? ''],
         output: [pd.output != null ? esc(String(pd.output)) : '', pd.output ?? ''],
         rate: [pd.rate ? esc((total.rateEstimate ? '~' : '') + fmtRate(pd.rate)) : '', pd.rate ?? ''],
         eta: [total.eta != null ? esc((total.etaEstimate ? '~' : '') + fmtEta(total.eta)) : '', total.eta ?? 1e9],
@@ -1155,8 +1110,9 @@ _HTML = r"""<!DOCTYPE html>
       const etaAttr = total.eta != null
         ? ` data-etas="${total.eta}"${total.etaEstimate ? ' data-eta-estimate="1"' : ''}` : '';
       return `<tr class="task-row host-row" tabindex="0" role="button" aria-expanded="${open}"`
-        + ` title="${tasks.length} processes on ${attrEsc(host)}: #${fmtRanges(numbers)}&#10;shards ${fmtRanges(shards)}&#10;`
-        + `Totals of the tasks they are playing now; eta is when the last one finishes"`
+        + ` title="${tasks.length} process${tasks.length === 1 ? '' : 'es'} on ${attrEsc(host)}: #${fmtRanges(numbers)}&#10;shards ${fmtRanges(shards)}&#10;`
+        + (finished ? `Results of everything it has done in this run (${finished.finished_tasks} finished tasks)` : 'Totals of its current tasks')
+        + `; eta is when the last current task finishes"`
         + ` onclick="toggleHost(this)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleHost(this)}">`
         + cols.map(c => {
           const [html, sort] = cell[c] || ['', ''];
@@ -1166,7 +1122,8 @@ _HTML = r"""<!DOCTYPE html>
 
     function renderTasks(tasks, run) {
       if (!tasks||!tasks.length) return '';
-      const cols = taskColumns(tasks);
+      const totals = run?.sections?.active?.hosts || {};
+      const cols = taskColumns([...tasks, ...Object.values(totals).map(total => ({progress_data: total}))]);
       const cg = '<colgroup>' + cols.map(()=>'<col>').join('') + '</colgroup>';
       const thead = '<thead><tr>' + cols.map(c =>
         `<th class="task-th" data-col="${esc(c)}" onclick="sortByCol('${c}')">`
@@ -1191,11 +1148,11 @@ _HTML = r"""<!DOCTYPE html>
       }
       const sharedProgress = String(run?.kind || '').toLowerCase() === 'spsa';
       const bodies = [...hosts].map(([host, own]) => {
-        if (own.length === 1) return `<tbody>${taskRow(own[0])}</tbody>`;
+        if (own.length === 1 && !totals[host]) return `<tbody>${taskRow(own[0])}</tbody>`;
         const id = hostRowId(String(run?.run || ''), host);
         const open = resolveOpen(id, false);
         return `<tbody class="host-group${open ? ' open' : ''}" data-host="${attrEsc(id)}">`
-          + renderHostRow(host, own, cols, open, sharedProgress) + own.map(taskRow).join('') + `</tbody>`;
+          + renderHostRow(host, own, cols, open, sharedProgress, totals[host]) + own.map(taskRow).join('') + `</tbody>`;
       }).join('');
       return `<table class="task-table">${cg}${thead}${bodies}</table>`;
     }
@@ -3606,7 +3563,7 @@ def _compact_web_api_run(run: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(section, dict):
             continue
         if name == "active":
-            fields = ("count", "fields", "summary", "summary_text", "tasks")
+            fields = ("count", "fields", "hosts", "summary", "summary_text", "tasks")
         elif name == "workers":
             fields = ("count", "processes")
         elif name == "unassigned":
