@@ -367,7 +367,7 @@ _HTML = r"""<!DOCTYPE html>
     <span id="ts">Loading…</span>
     <button id="inactive" class="top-btn" type="button" onclick="toggleInactiveRuns()" title="Show or hide paginated run history">history on</button>
     <button id="restart" class="top-btn" type="button" onclick="restartWeb(this)" title="Restart this web server process">restart</button>
-    <button id="sound" class="top-btn" type="button" onclick="toggleSound()" title="Toggle job start sound" aria-pressed="false">ding off</button>
+    <button id="sound" class="top-btn" type="button" onclick="toggleSound()" title="Sound when a run starts, finishes or fails" aria-pressed="false">ding off</button>
   </header>
   <div id="runs"></div>
   <script>
@@ -621,27 +621,37 @@ _HTML = r"""<!DOCTYPE html>
     function toggleSound() {
       soundEnabled = !soundEnabled;
       localStorage.setItem('forge.sound', soundEnabled ? '1' : '0');
-      if (soundEnabled) ensureAudioContext();
+      playDing('done');  // lets the browser play sound from now on, and shows what to listen for
       updateSoundButton();
     }
 
-    function playDing() {
-      if (!soundEnabled) return;
-      const ctx = ensureAudioContext();
-      if (!ctx) return;
-      const now = ctx.currentTime;
+    function playTone(ctx, at, from, to, length) {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(880, now);
-      osc.frequency.exponentialRampToValueAtTime(1320, now + 0.08);
-      gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.exponentialRampToValueAtTime(0.16, now + 0.01);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+      osc.frequency.setValueAtTime(from, at);
+      osc.frequency.exponentialRampToValueAtTime(to, at + 0.08);
+      gain.gain.setValueAtTime(0.0001, at);
+      gain.gain.exponentialRampToValueAtTime(0.16, at + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, at + length - 0.02);
       osc.connect(gain);
       gain.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.2);
+      osc.start(at);
+      osc.stop(at + length);
+    }
+
+    // [start, from Hz, to Hz, length]: a blip for a start, a rising chime for an end, a falling one for a failure.
+    const SOUNDS = {
+      start: [[0, 880, 1320, 0.2]],
+      done: [[0, 784, 784, 0.5], [0.18, 1047, 1047, 0.6], [0.36, 1568, 1568, 1.2]],
+      failed: [[0, 440, 440, 0.5], [0.25, 294, 294, 0.9]],
+    };
+
+    function playDing(sound = 'start') {
+      if (!soundEnabled) return;
+      const ctx = ensureAudioContext();
+      if (!ctx) return;
+      for (const [at, from, to, length] of SOUNDS[sound]) playTone(ctx, ctx.currentTime + at, from, to, length);
     }
 
     function runningJobKeys(data) {
@@ -653,7 +663,7 @@ _HTML = r"""<!DOCTYPE html>
       return keys;
     }
 
-    function notifyStartedJobs(data) {
+    function notifyStartedJobs(data, quiet = false) {
       const next = runningJobKeys(data);
       if (activeJobKeys === null) {
         activeJobKeys = next;
@@ -664,7 +674,46 @@ _HTML = r"""<!DOCTYPE html>
         if (!activeJobKeys.has(key)) started += 1;
       }
       activeJobKeys = next;
-      if (started > 0) playDing();
+      if (started > 0 && !quiet) playDing();
+    }
+
+    let watchedRuns = null;        // runs, and speed runs, that were active at the last refresh
+    const endedRuns = new Map();   // ended, outcome not seen yet: name -> refreshes left to look for it
+
+    // Play a sound when a run ends by itself or is stopped; a deleted run just disappears.
+    async function notifyFinishedRuns(data) {
+      const states = new Map((data.runs || []).map(run => [String(run.run || ''), String(run.state || '')]));
+      const active = new Set((data.runs || []).filter(runIsActive).map(run => String(run.run || '')));
+      for (const speed of (data.speed_runs || [])) {
+        const name = `speed ${speed.name}`;
+        const state = String(speed.status || '');
+        states.set(name, state);
+        if (state === 'running' || state === 'starting') active.add(name);
+      }
+      for (const name of (watchedRuns || [])) if (!active.has(name)) endedRuns.set(name, 12);
+      watchedRuns = active;
+      for (const name of active) endedRuns.delete(name);
+      if (!endedRuns.size) return false;
+      if ([...endedRuns.keys()].some(name => !states.has(name))) {
+        // A finished run leaves the status for the history.
+        try {
+          const res = await fetch('/api/history?page=0&limit=10', {cache:'no-store'});
+          for (const run of ((await res.json()).runs || [])) {
+            const name = String(run.run || '');
+            if (!states.has(name)) states.set(name, String(run.state || ''));
+          }
+        } catch(e) {}
+      }
+      let sound = null;
+      for (const [name, left] of [...endedRuns]) {
+        const state = states.get(name);
+        if (state === 'failed') sound = 'failed';
+        else if (['done', 'stopped', 'cancelled'].includes(state)) sound = sound || 'done';
+        if (state !== undefined || left <= 1) endedRuns.delete(name);
+        else endedRuns.set(name, left - 1);
+      }
+      if (sound) playDing(sound);
+      return Boolean(sound);
     }
 
     // UI state persistence
@@ -2623,7 +2672,7 @@ _HTML = r"""<!DOCTYPE html>
           document.getElementById('err').style.display = 'block';
           document.getElementById('err').textContent = data.error;
         }
-        if (!data.loading) notifyStartedJobs(data);
+        if (!data.loading) notifyStartedJobs(data, await notifyFinishedRuns(data));
 
         renderDashboard();
       } catch(e) {

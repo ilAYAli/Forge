@@ -1332,8 +1332,8 @@ except SystemExit as exc:
             web._HTML,
         )
         self.assertIn("toggleSound()", web._HTML)
-        self.assertIn("notifyStartedJobs(data)", web._HTML)
-        self.assertIn("playDing()", web._HTML)
+        self.assertIn("notifyStartedJobs(data, await notifyFinishedRuns(data))", web._HTML)
+        self.assertIn("playDing(sound)", web._HTML)
         self.assertIn("localStorage.getItem('forge.sound')", web._HTML)
         self.assertIn("notify on", web._HTML)
         self.assertNotIn("ding on", web._HTML)
