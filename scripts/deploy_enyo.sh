@@ -119,4 +119,7 @@ rm -f \"\$pending\"
 ls -l \"\$engines_dir/$MODE\"
 trap - EXIT"
 
+# The cloud pool's build_host, if it has one, builds it for the cloud CPU too.
+forge cloud build "$HASH" --detach || true
+
 exec forge sh --catch-up "enyo-$MODE" ${SH_ARGS[@]+"${SH_ARGS[@]}"} --remote-timeout-seconds 3600 "$CMD"

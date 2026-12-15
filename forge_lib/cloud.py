@@ -22,7 +22,8 @@ terminated) after ``idle_minutes`` without Forge processes, and after
 Engines are built with ``-march=native``, so the coordinator's binaries may not
 run on the cloud CPU.  Every ``enyo_<commit>`` an engine link points at is
 built once on a cloud worker with the engine repo's ``scripts/deploy.sh``,
-cached per instance family, and copied to later workers of that family.
+cached per instance family, and copied to later workers of that family.  With
+``build_host`` a home worker cross-compiles them before an instance is started.
 """
 from __future__ import annotations
 
@@ -59,6 +60,8 @@ UBUNTU_IMAGE = "ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-amd64-server-*"
 QUOTA_CODES = {"on-demand": "L-1216C47A", "spot": "L-34B43A08"}
 LIVE_STATES = "pending,running"
 LIFETIME_GRACE_MINUTES = 5
+# What -march=native means on an instance family, for building elsewhere.
+FAMILY_ARCH = {"c7a": "znver4", "m7a": "znver4", "r7a": "znver4"}
 SSH_OPTS = [
     "-o", "BatchMode=yes",
     "-o", "ConnectTimeout=10",
@@ -68,7 +71,7 @@ SSH_OPTS = [
 ]
 ENTRY_RE = re.compile(r"^(?P<pool>[A-Za-z][\w-]*)(?::(?P<cores>\d+%?|max))?$")
 CLOUD_KEYS = ("profile", "region", "family", "market", "worker_profile", "user", "tailscale_key",
-              "engine_repo", "engine_net")
+              "engine_repo", "engine_net", "build_host")
 ENGINE_COMMANDS = ("candidate", "reference")
 CLOUD_INT_KEYS = ("max_hours", "idle_minutes", "boot_timeout_seconds", "llvm_version")
 
@@ -91,6 +94,7 @@ class Pool:
     engine_repo: str = "~/code/chess/enyo"
     engine_net: str = "~/assets/nets/reference.nn"
     llvm_version: int = 21
+    build_host: str = ""  # home worker that builds engines before a launch
     cores: int | str | None = None  # an int, "max" (the free quota) or unset
     enabled: bool = False
 
@@ -699,8 +703,8 @@ def nets_for_arch(directory: Path, low: int, high: int) -> list[Path]:
 
 
 def build_engine(pool: Pool, name: str, family: str, base: str, cached: Path, *, log: Callable[[str], None],
-                 nets: list[Path] | None = None) -> None:
-    """Build enyo_<commit> on a cloud worker and cache the binary.
+                 nets: list[Path] | None = None, build: Callable[..., None] | None = None) -> None:
+    """Build enyo_<commit> on a cloud worker (or with ``build``) and cache the binary.
 
     The build embeds a default net, which must be an architecture that
     commit supports. The coordinator's reference.nn moves on with new
@@ -718,7 +722,7 @@ def build_engine(pool: Pool, name: str, family: str, base: str, cached: Path, *,
             continue
         tried.add(net)
         try:
-            _build_engine(pool, name, family, base, cached, net, log=log)
+            (build or _build_engine)(pool, name, family, base, cached, net, log=log)
             return
         except CloudError as exc:
             error = exc
@@ -779,8 +783,162 @@ def _build_engine(pool: Pool, name: str, family: str, base: str, cached: Path, n
     tmp.replace(cached)
 
 
+def engine_cache(pool: Pool, base: str, *, home_built: bool = False) -> Path:
+    """Cached binary of enyo_<commit>; home-built ones are kept apart.
+
+    They are linked differently (statically), so a run uses one kind for both
+    of its engines and neither gains from how it was built.
+    """
+    return pool.state_dir / "engines" / (pool.family + ("-home" if home_built else "")) / base
+
+
+def run_enyo_bases(run: str) -> list[str]:
+    bases = [path.resolve().name for path in run_engines(run)]
+    return list(dict.fromkeys(base for base in bases if base.startswith("enyo_")))
+
+
+def uses_home_built(pool: Pool, run: str) -> bool:
+    bases = run_enyo_bases(run)
+    if not bases or all(engine_cache(pool, base).exists() for base in bases):
+        return False
+    return all(engine_cache(pool, base, home_built=True).exists() for base in bases)
+
+
+def home_build_script(base: str, arch: str, llvm: int) -> str:
+    """Build enyo_<commit> for another CPU, and natively at -O1 to know its bench.
+
+    The compiler is wrapped because older commits only know -march=native. The
+    build host may be unable to run the result, so the instance checks it
+    against the native build's node count. Static: the instances' glibc is
+    older than the build host's.
+    """
+    return f"""set -e
+{{ echo 1000 > /proc/self/oom_score_adj; }} 2>/dev/null || true
+cd ~/.cache/forge/cloud-build/{base}
+root=$PWD
+mkdir -p bin
+for tool in clang clang++; do
+    cat > bin/$tool <<'WRAPPER'
+#!/bin/bash
+args=()
+for arg in "$@"; do
+    case "$arg" in
+        -march=native) arg=-march={arch} ;;
+        -mtune=native) arg=-mtune={arch} ;;
+    esac
+    args+=("$arg")
+done
+exec "$(basename "$0")-{llvm}" "${{args[@]}}"
+WRAPPER
+    chmod +x bin/$tool
+done
+export HOME=$root/home
+cd src
+git init -q && git add -A && git -c user.name=forge -c user.email=forge@localhost commit -qm {base}
+build() {{ nice -n 19 cmake --build "$1" -j "$(nproc)" --target enyo; }}
+{{
+    CC=$root/bin/clang CXX=$root/bin/clang++ LDFLAGS=-static \
+        cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DENYO_PGO=off
+    build build
+    CC=clang-{llvm} CXX=clang++-{llvm} \
+        cmake -S . -B build-verify -DCMAKE_BUILD_TYPE=None -DCMAKE_CXX_FLAGS="-O1 -march=native -DNDEBUG"
+    build build-verify
+}} > ../build.log 2>&1 || {{ tail -30 ../build.log >&2; exit 1; }}
+nodes=$(nice -n 19 ./build-verify/enyo bench | awk '/^Nodes searched:/ {{ print $3 }}')
+[ -n "$nodes" ] || {{ echo "no bench result" >&2; exit 1; }}
+echo "nodes=$nodes"
+"""
+
+
+def _build_at_home(pool: Pool, name: str, _family: str, base: str, cached: Path, net: Path, *,
+                   log: Callable[[str], None]) -> None:
+    commit, repo = base.removeprefix("enyo_"), expand_path(pool.engine_repo)
+    arch = FAMILY_ARCH[pool.family]
+    log(f"{name}: building {base} for {pool.family} ({arch}) with {net.name}")
+    work = f".cache/forge/cloud-build/{base}"
+    ssh(name, f"rm -rf ~/{work} && mkdir -p ~/{work}/src ~/{work}/home/assets/nets")
+    rsync([str(net)], f"{name}:{work}/home/assets/nets/reference.nn", "-L")
+    ssh(name, f"ln -sfn reference.nn ~/{work}/home/assets/nets/reference.net")
+    archive = subprocess.Popen(["git", "-C", str(repo), "archive", "--format=tar", commit], stdout=subprocess.PIPE)
+    untar = subprocess.run(["ssh", *SSH_OPTS, name, f"tar -x -C ~/{work}/src"], stdin=archive.stdout,
+                           capture_output=True, text=True)
+    archive.wait()
+    if archive.returncode or untar.returncode:
+        raise CloudError(f"{name}: could not send {base} sources")
+    result = ssh(name, "bash -s", input_text=home_build_script(base, arch, pool.llvm_version), check=False)
+    match = re.search(r"^nodes=(\d+)$", result.stdout, re.MULTILINE)
+    if result.returncode != 0 or not match:
+        raise CloudError(f"{name}: building {base} failed:\n{result.stderr.strip()}")
+    cached.parent.mkdir(parents=True, exist_ok=True)
+    tmp = cached.with_name(f".{base}.tmp")
+    rsync([f"{name}:{work}/src/build/enyo"], str(tmp))
+    cached.with_name(f"{base}.nodes").write_text(match.group(1), encoding="utf-8")
+    tmp.replace(cached)
+    ssh(name, f"rm -rf ~/{work}", check=False)
+    log(f"{name}: {base} ready (bench nodes {match.group(1)})")
+
+
+def build_at_home(pool: Pool, bases: list[str], *, log: Callable[[str], None],
+                  nets: list[Path] | None = None) -> bool:
+    """Build the missing engines on the pool's build host; False if it cannot.
+
+    Never raises: the instances build what is missing themselves.
+    """
+    from .holds import host_hold_limit, limit_is_pause
+
+    if not pool.build_host or pool.family not in FAMILY_ARCH:
+        return False
+    for base in bases:
+        cached = engine_cache(pool, base, home_built=True)
+        lock = pool.state_dir / "locks" / f"build-{pool.family}-{base}.lock"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        with lock.open("w") as handle:
+            # A build started when the engine was deployed may still be running.
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            if cached.exists():
+                continue
+            limit = host_hold_limit(pool.build_host)
+            if limit is not None and limit_is_pause(limit):
+                log(f"{pool.build_host}: paused; {base} is built on the cloud worker")
+                return False
+            try:
+                build_engine(pool, pool.build_host, pool.family, base, cached, log=log, nets=nets,
+                             build=_build_at_home)
+            except (CloudError, OSError, subprocess.SubprocessError) as exc:
+                log(f"{exc}\n{pool.build_host}: {base} is built on the cloud worker instead")
+                return False
+    return True
+
+
+def wants_home_build(pool: Pool, run: str) -> bool:
+    bases = run_enyo_bases(run) if pool.build_host else []
+    return (any(not engine_cache(pool, base).exists() for base in bases)
+            and not uses_home_built(pool, run))
+
+
+def check_bench(name: str, path: Path, cached: Path) -> None:
+    expected = cached.with_name(f"{cached.name}.nodes").read_text(encoding="utf-8").strip()
+    result = ssh(name, f"{shlex.quote(str(path))} bench | awk '/^Nodes searched:/ {{ print $3 }}'", check=False)
+    if result.stdout.strip() != expected:
+        raise CloudError(f"{name}: {cached.name} from {cached.parent.name} has bench nodes "
+                         f"{result.stdout.strip() or 'none'}, expected {expected}")
+
+
+def install_run_engines(pool: Pool, instance: Instance, run: str, *, log: Callable[[str], None]) -> None:
+    family, nets, engines = instance.type.split(".", 1)[0], run_nets(run), run_engines(run)
+    if uses_home_built(pool, run):
+        try:
+            for engine in engines:
+                install_engine(pool, instance.name, family, engine, log=log, nets=nets, home_built=True)
+            return
+        except (CloudError, OSError) as exc:
+            log(f"{instance.name}: {exc}; building its engines here")
+    for engine in engines:
+        install_engine(pool, instance.name, family, engine, log=log, nets=nets)
+
+
 def install_engine(pool: Pool, name: str, family: str, path: Path, *, log: Callable[[str], None],
-                   nets: list[Path] | None = None) -> None:
+                   nets: list[Path] | None = None, home_built: bool = False) -> None:
     """Put an engine (a link or a binary) at the same path on a cloud worker.
 
     ``enyo_<commit>`` binaries are rebuilt for the cloud CPU (see
@@ -789,12 +947,14 @@ def install_engine(pool: Pool, name: str, family: str, path: Path, *, log: Calla
     target = path.resolve()
     base = target.name
     if base.startswith("enyo_"):
-        cached = pool.state_dir / "engines" / family / base
+        cached = engine_cache(pool, base, home_built=home_built)
         with _engine_lock(f"{family}/{base}"):
-            if not cached.exists():
+            if not cached.exists() and not home_built:
                 build_engine(pool, name, family, base, cached, log=log, nets=nets)
         ssh(name, f"mkdir -p {shlex.quote(str(target.parent))}")
         rsync([str(cached)], f"{name}:{target}")
+        if home_built:
+            check_bench(name, target, cached)
     else:
         rsync([str(target)], f"{name}:/", "--relative", "--omit-dir-times")
     if path.is_symlink():
@@ -871,7 +1031,7 @@ def check_engines(pool: Pool, run: str) -> None:
                 raise CloudError(f"engine {path} is not on this host, so cloud workers cannot get it")
             continue
         commit = base.removeprefix("enyo_")
-        if (pool.state_dir / "engines" / pool.family / base).exists() or has_commit(repo, commit):
+        if engine_cache(pool, base).exists() or engine_cache(pool, base, home_built=True).exists() or has_commit(repo, commit):
             continue
         subprocess.run(["git", "-C", str(repo), "fetch", "-q", "origin"], capture_output=True, timeout=120,
                        stdin=subprocess.DEVNULL)
@@ -1004,10 +1164,7 @@ def failure_detail(result: subprocess.CompletedProcess[str]) -> str:
 
 def join_run(pool: Pool, instance: Instance, run: str, *, log: Callable[[str], None]) -> None:
     sync_run_inputs(instance, run)
-    family = instance.type.split(".", 1)[0]
-    nets = run_nets(run)
-    for engine in run_engines(run):
-        install_engine(pool, instance.name, family, engine, log=log, nets=nets)
+    install_run_engines(pool, instance, run, log=log)
     detail = ""
     for attempt in range(6):
         result = forge_cli("worker", "set", f"{instance.name}={pool.worker_profile}:max", run, "--no-notify")
@@ -1047,6 +1204,27 @@ def bring_up(pool: Pool, instance: Instance, run: str, *, log: Callable[[str], N
 
 def drain(instance: Instance, run: str) -> None:
     forge_cli("worker", "set", f"{instance.name}:0", run, "--force", "--no-notify")
+
+
+def _request_path(run: str, pool_name: str) -> Path:
+    return run_dir_for_name(run) / f"cloud-request.{pool_name}"
+
+
+def note_request(run: str, pool_name: str) -> str:
+    """Mark this as the run's latest request, so that aws:0 stops one still building engines."""
+    token = f"{time.time()}-{os.getpid()}"
+    try:
+        _request_path(run, pool_name).write_text(token, encoding="utf-8")
+    except OSError:
+        pass
+    return token
+
+
+def latest_request(run: str, pool_name: str) -> str:
+    try:
+        return _request_path(run, pool_name).read_text(encoding="utf-8")
+    except OSError:
+        return ""
 
 
 def expire(pool: Pool, run: str, instances: list[Instance], deadline: float, *,
@@ -1090,6 +1268,16 @@ def _scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None
     if requested_zero:
         clear_problems(run, pool.name)
     no_quota = f"no free {pool.market} quota in {pool.region}"
+    request = note_request(run, pool.name)
+    if not requested_zero and wants_home_build(pool, run):
+        # Before paying for an instance, and outside the run's lock: aws:0
+        # has to get through meanwhile.
+        check_tailnet(pool)
+        check_engines(pool, run)
+        build_at_home(pool, run_enyo_bases(run), log=log, nets=run_nets(run))
+        if latest_request(run, pool.name) != request or not run_is_live(run):
+            log(f"cloud: {run} {pool.name}: the run ended or got another request during the build; not starting any")
+            return 0
     types = instance_types(pool)
     with run_lock(run):
         current = list_instances(pool, run)
@@ -1293,6 +1481,8 @@ def _cmd_cloud(args: argparse.Namespace) -> int:
             raise SystemExit(f"cloud: expected POOL:CORES or POOL:max, got {args.spec!r}")
         lifetime = parse_duration(args.duration) if args.duration else None
         return scale(pools[parsed[0]], args.run, parsed[1], log=_log, lifetime=lifetime)
+    if command == "build":
+        return build_command(args.commits, detach=args.detach)
     if command == "ls":
         pool = _pool()
         types = instance_types(pool)
@@ -1340,6 +1530,39 @@ def _cmd_cloud(args: argparse.Namespace) -> int:
     raise SystemExit(f"cloud: unknown command {command!r}")
 
 
+def build_command(commits: list[str], *, detach: bool) -> int:
+    """``forge cloud build``: have engines ready before a run wants cloud workers."""
+    pools = [pool for pool in cloud_pools().values() if pool.build_host]
+    if not pools:
+        print("cloud: no pool has a build_host; engines are built on the cloud workers")
+        return 0
+    if detach:
+        path = pools[0].state_dir / "build.log"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            subprocess.Popen(outliving_command([sys.executable, str(script_path()), "cloud", "build", *commits]),
+                             stdin=subprocess.DEVNULL, stdout=handle, stderr=subprocess.STDOUT,
+                             start_new_session=True)
+        print(f"cloud: building {' '.join(commits)} on {pools[0].build_host} in the background (log: {path})")
+        return 0
+    ok = True
+    for pool in pools:
+        repo = expand_path(pool.engine_repo)
+        bases = []
+        for commit in commits:
+            commit = commit.removeprefix("enyo_")
+            if not has_commit(repo, commit):
+                subprocess.run(["git", "-C", str(repo), "fetch", "-q", "origin"], capture_output=True, timeout=120,
+                               stdin=subprocess.DEVNULL)
+            short = subprocess.run(["git", "-C", str(repo), "rev-parse", "--short", f"{commit}^{{commit}}"],
+                                   capture_output=True, text=True)
+            if short.returncode != 0:
+                raise CloudError(f"commit {commit} not found in {repo}")
+            bases.append(f"enyo_{short.stdout.strip()}")
+        ok = build_at_home(pool, bases, log=_log) and ok
+    return 0 if ok else 1
+
+
 def add_cloud_parser(sub: Any) -> None:
     cloud = sub.add_parser(
         "cloud",
@@ -1352,6 +1575,9 @@ def add_cloud_parser(sub: Any) -> None:
     scale_parser.add_argument("run")
     scale_parser.add_argument("--for", dest="duration",
                               help="Remove the instances this starts after this long, boot included (20m, 3h).")
+    build = cloud_sub.add_parser("build", help="Build engines for the cloud CPU on the pool's build_host.")
+    build.add_argument("commits", nargs="+", help="Enyo commits.")
+    build.add_argument("--detach", action="store_true", help="Return at once.")
     cloud_sub.add_parser("ls", help="List cloud workers.")
     down = cloud_sub.add_parser("down", help="Terminate cloud workers (default: all).")
     down.add_argument("names", nargs="*", help="Worker names or instance ids.")

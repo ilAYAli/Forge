@@ -512,6 +512,7 @@ accepted only from Tailscale addresses), and an `Include` of
 | `sync` | `["~/.cache/forge/tools"]` | Paths copied to each instance |
 | `engines` | candidate and reference links | Engine links to install |
 | `engine_repo`, `engine_net` | `~/code/chess/enyo`, `~/assets/nets/reference.nn` | Engine sources and the net they embed |
+| `build_host` | none | Worker that builds engines for the cloud CPU before an instance is started |
 | `tailscale_key`, `user`, `worker_profile` | `~/.config/forge/tailscale.key`, `$USER`, `linux` | Access and the profile workers run with |
 
 Engines built with `-march=native` on the coordinator may use instructions the
@@ -519,6 +520,13 @@ cloud CPU lacks (a Zen 5 build crashes on Zen 4). Each `enyo_<commit>` an engine
 link points at is therefore built once on a cloud instance with the repo's
 `scripts/deploy.sh`, cached in `~/.cache/forge/cloud/engines/<family>/`, and
 copied to later instances of that family; the first build adds a few minutes.
+
+With `build_host` that worker builds them instead, at low priority and before an
+instance is started, so none is paid for while compiling. `deploy_enyo.sh` starts
+this build when it deploys an engine; `forge cloud build <commit>` does it by
+hand. Each instance checks the engine's bench against the build host's before it
+plays. If the build host is paused or the build fails, the instance builds as
+above; a run never mixes the two kinds.
 
 Costs are per second while an instance runs, so a run costs its core-hours
 whether they come from 10 cores or 100; only each instance's two-minute start

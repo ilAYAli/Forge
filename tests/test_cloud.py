@@ -506,6 +506,86 @@ class EngineCheckTests(unittest.TestCase):
         self.assertIn("candidate: command failed rc=127", cloud.failure_detail(result))
 
 
+class HomeBuildTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.pool = cloud.Pool(name="aws", build_host="home")
+        self.instance = cloud.Instance(id="i-1", name="aws-1", type="c7a.large", state="running", run="r",
+                                       lifecycle="on-demand", launched="t")
+        self.engines = [self.root / "enyo_aaa", self.root / "enyo_bbb"]
+        self.log: list[str] = []
+        for patch in (mock.patch.object(cloud, "cache_dir", return_value=self.root),
+                      mock.patch.object(cloud, "run_dir_for_name", return_value=self.root),
+                      mock.patch.object(cloud, "run_engines", return_value=self.engines),
+                      mock.patch.object(cloud, "run_nets", return_value=[])):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def cache(self, base: str, *, home_built: bool) -> None:
+        path = cloud.engine_cache(self.pool, base, home_built=home_built)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("bin")
+        path.with_name(f"{base}.nodes").write_text("123")
+
+    def test_script_is_valid_bash_and_retargets_only_native(self) -> None:
+        script = cloud.home_build_script("enyo_aaa", "znver4", 21)
+        result = subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        wrapper = script[script.index("#!/bin/bash"):script.index("WRAPPER\n    chmod")]
+        tool = self.root / "clang"
+        tool.write_text(wrapper)
+        tool.chmod(0o755)
+        (self.root / "clang-21").write_text('#!/bin/bash\necho "$@"\n')
+        (self.root / "clang-21").chmod(0o755)
+        out = subprocess.run([str(tool), "-march=native", "-mtune=native", "-march=x86-64", "a b"], text=True,
+                             capture_output=True, env={**os.environ, "PATH": f"{self.root}:{os.environ['PATH']}"})
+        self.assertEqual(out.stdout.strip(), "-march=znver4 -mtune=znver4 -march=x86-64 a b", out.stderr)
+
+    def test_a_run_never_mixes_the_two_kinds(self) -> None:
+        self.cache("enyo_aaa", home_built=True)
+        self.cache("enyo_bbb", home_built=False)
+        self.assertFalse(cloud.uses_home_built(self.pool, "r"))
+        self.assertTrue(cloud.wants_home_build(self.pool, "r"))
+        self.cache("enyo_bbb", home_built=True)
+        self.assertTrue(cloud.uses_home_built(self.pool, "r"))
+        self.assertFalse(cloud.wants_home_build(self.pool, "r"))
+        self.cache("enyo_aaa", home_built=False)  # both built on the cloud: use those
+        self.assertFalse(cloud.uses_home_built(self.pool, "r"))
+
+    def test_bad_bench_on_the_instance_builds_both_there(self) -> None:
+        for base in ("enyo_aaa", "enyo_bbb"):
+            self.cache(base, home_built=True)
+        with mock.patch.object(cloud, "rsync"), mock.patch.object(cloud, "build_engine") as build, \
+                mock.patch.object(cloud, "ssh", return_value=subprocess.CompletedProcess([], 0, "999\n", "")):
+            cloud.install_run_engines(self.pool, self.instance, "r", log=self.log.append)
+        self.assertEqual([call.args[3] for call in build.call_args_list], ["enyo_aaa", "enyo_bbb"])
+        self.assertIn("bench nodes 999, expected 123", self.log[0])
+
+    def test_paused_or_failing_build_host_is_left_to_the_instance(self) -> None:
+        with mock.patch("forge_lib.holds.host_hold_limit", return_value="0%"), \
+                mock.patch.object(cloud, "build_engine") as build:
+            self.assertFalse(cloud.build_at_home(self.pool, ["enyo_aaa"], log=self.log.append))
+        build.assert_not_called()
+        with mock.patch("forge_lib.holds.host_hold_limit", return_value=None), \
+                mock.patch.object(cloud, "build_engine", side_effect=cloud.CloudError("no route")):
+            self.assertFalse(cloud.build_at_home(self.pool, ["enyo_aaa"], log=self.log.append))
+
+    def test_a_request_to_stop_during_the_build_starts_nothing(self) -> None:
+        def build(*_args: object, **_kwargs: object) -> bool:
+            cloud.note_request("r", "aws")  # aws:0 meanwhile
+            return True
+
+        with mock.patch.object(cloud, "instance_types", return_value=C7A), \
+                mock.patch.object(cloud, "check_tailnet"), mock.patch.object(cloud, "check_engines"), \
+                mock.patch.object(cloud, "run_is_live", return_value=True), \
+                mock.patch.object(cloud, "build_at_home", side_effect=build), \
+                mock.patch.object(cloud, "launch") as launch:
+            self.assertEqual(cloud.scale(self.pool, "r", 64, log=self.log.append), 0)
+        launch.assert_not_called()
+
+
 class TailnetTests(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
