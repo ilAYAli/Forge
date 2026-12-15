@@ -1043,10 +1043,20 @@ _HTML = r"""<!DOCTYPE html>
     setInterval(tickEtas, 1000);
 
     // "1,3,7-9", cut short when a machine has many; the tooltip has it all.
-    function shortRanges(values, limit = 20) {
+    function shortRanges(values, limit) {
       const text = fmtRanges(values);
-      return text.length <= limit ? text : text.slice(0, text.lastIndexOf(',', limit)) + ',…';
+      if (text.length <= limit) return text;
+      const end = text.lastIndexOf(',', limit - 2);
+      return (end > 0 ? text.slice(0, end) : text.slice(0, limit - 2)) + ',…';
     }
+
+    const PROCESS_LIST_CHARS = 14;
+    const SHARD_LIST_CHARS = 20;
+    // Room for the longest usual value, in characters: the columns must not
+    // move whenever a process comes or goes or a number gets a sign.
+    const HOST_COL_CHARS = {
+      shard: SHARD_LIST_CHARS, progress: 12, rate: 8, elo: 6, ci: 5, llr: 20, los: 5, draw: 5, eta: 7,
+    };
 
     // One machine's processes as a single row.
     function hostTotal(tasks, sharedProgress, finished) {
@@ -1076,7 +1086,7 @@ _HTML = r"""<!DOCTYPE html>
       }
       const labels = new Set(tasks.map(t => t.label || ''));
       const states = {};
-      tasks.forEach(t => { if (t.state && t.state !== 'running') states[t.state] = (states[t.state] || 0) + 1; });
+      tasks.forEach(t => { if (t.state && !['running', 'claimed'].includes(t.state)) states[t.state] = (states[t.state] || 0) + 1; });
       return {
         label: labels.size === 1 ? [...labels][0] : '',
         states: Object.entries(states).map(([state, n]) => `${n} ${state}`).join(', '),
@@ -1087,16 +1097,16 @@ _HTML = r"""<!DOCTYPE html>
       };
     }
 
-    function renderHostRow(host, tasks, cols, open, sharedProgress, finished) {
+    function renderHostRow(host, tasks, cols, open, sharedProgress, finished, hostChars) {
       const total = hostTotal(tasks, sharedProgress, finished);
       const pd = total.progress_data;
       const numbers = tasks.map(t => Number(String(t.worker_id || '').match(/#(\d+)$/)?.[1] ?? 1));
       const shards = tasks.map(t => Number(t.index));
       const cell = {
-        worker: [`<span class="arrow${open ? ' open' : ''}">&#9654;</span>${esc(host)}<span class="host-count">#[${esc(shortRanges(numbers))}]`
+        worker: [`<span class="arrow${open ? ' open' : ''}">&#9654;</span>${esc(host)}<span class="host-count">#[${esc(shortRanges(numbers, PROCESS_LIST_CHARS))}]`
           + `${total.states ? ` [${esc(total.states)}]` : ''}</span>`, host],
         label: [esc(total.label), total.label],
-        shard: [esc(shortRanges(shards)), Math.min(...shards)],
+        shard: [esc(shortRanges(shards, SHARD_LIST_CHARS)), Math.min(...shards)],
         progress: [pd.unit ? esc(`${pd.unit}=${pd.done}` + (pd.total != null ? `/${pd.total}` : '')) : '', pd.done ?? ''],
         output: [pd.output != null ? esc(String(pd.output)) : '', pd.output ?? ''],
         rate: [pd.rate ? esc((total.rateEstimate ? '~' : '') + fmtRate(pd.rate)) : '', pd.rate ?? ''],
@@ -1116,7 +1126,10 @@ _HTML = r"""<!DOCTYPE html>
         + ` onclick="toggleHost(this)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleHost(this)}">`
         + cols.map(c => {
           const [html, sort] = cell[c] || ['', ''];
-          return `<td class="task-td ${taskCellClass(c)}" data-sort="${attrEsc(String(sort))}"${c === 'eta' ? etaAttr : ''}>${html}</td>`;
+          // Arrow and "#[]" take the six extra; the last term is the cell's padding.
+          const chars = c === 'worker' ? hostChars + PROCESS_LIST_CHARS + 6 : HOST_COL_CHARS[c];
+          const width = chars ? ` style="min-width:calc(${chars}ch + 14px)"` : '';
+          return `<td class="task-td ${taskCellClass(c)}"${width} data-sort="${attrEsc(String(sort))}"${c === 'eta' ? etaAttr : ''}>${html}</td>`;
         }).join('') + `</tr>`;
     }
 
@@ -1147,12 +1160,16 @@ _HTML = r"""<!DOCTYPE html>
         hosts.get(host).push(t);
       }
       const sharedProgress = String(run?.kind || '').toLowerCase() === 'spsa';
+      // Machines between tasks count too, so that they do not widen the column on return.
+      const names = [...hosts.keys(), ...(run?.sections?.workers?.processes || [])
+        .map(p => String(p.worker_id || p.worker || '').replace(/#\d+$/, ''))];
+      const hostChars = Math.max(...names.map(name => name.length));
       const bodies = [...hosts].map(([host, own]) => {
         if (own.length === 1 && !totals[host]) return `<tbody>${taskRow(own[0])}</tbody>`;
         const id = hostRowId(String(run?.run || ''), host);
         const open = resolveOpen(id, false);
         return `<tbody class="host-group${open ? ' open' : ''}" data-host="${attrEsc(id)}">`
-          + renderHostRow(host, own, cols, open, sharedProgress, totals[host]) + own.map(taskRow).join('') + `</tbody>`;
+          + renderHostRow(host, own, cols, open, sharedProgress, totals[host], hostChars) + own.map(taskRow).join('') + `</tbody>`;
       }).join('');
       return `<table class="task-table">${cg}${thead}${bodies}</table>`;
     }

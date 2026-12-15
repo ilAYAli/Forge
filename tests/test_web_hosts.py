@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -58,9 +59,22 @@ class HostTotalTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("node"), "needs node")
 class WebHostRowTests(unittest.TestCase):
+    def test_columns_keep_their_width_when_processes_come_and_go(self) -> None:
+        def widths(numbers: list[int]) -> list[str]:
+            tasks = [task(f"pwa-wrk#{n}", 100 + 7 * n, done=0, total=2, unit="games") for n in numbers]
+            run = {"run": "r", "sections": {"workers": {"processes": [{"worker_id": "a-longer-name#1"}]}}}
+            html = self.run_js("renderTasks(args[0], args[1])", tasks, run)
+            listed = re.search(r"#\[([^\]]*)\]", html)[1]
+            self.assertLessEqual(len(listed), 14)
+            return re.findall(r"min-width:[^\"]*", html)
+
+        self.assertEqual(widths([1, 2]), widths([1, 3, 5, 7, 9, 11, 13, 15, 17, 19]))
+        self.assertIn("calc(33ch", widths([1, 2])[0])
+
     def run_js(self, expression: str, *args) -> object:
         start = web._HTML.index("    const BASE_TASK_COLS"); end = web._HTML.index("    function sortByCol")
-        script = "\n".join([web._HTML[start:end], "const openState = {}; let lastFetchTime = null;",
+        widths = web._HTML.index("    const PROCESS_LIST_CHARS")
+        script = "\n".join([web._HTML[start:end], web._HTML[widths:web._HTML.index("    };\n", widths) + 7], "const openState = {}; let lastFetchTime = null;",
                             *map(page_function, FUNCTIONS), f"const args = {json.dumps(args)};",
                             f"console.log(JSON.stringify({expression}));"])
         result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=20)
