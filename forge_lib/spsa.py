@@ -380,6 +380,67 @@ def spsa_iteration_tickets(config: dict[str, Any]) -> int:
     return max(1, int(config.get("iteration_tickets", 1)))
 
 
+def spsa_shard_count(manifest: dict[str, Any], config: dict[str, Any]) -> int:
+    """Shards that may ask for tickets, with those added since the start (grow_spsa_shards)."""
+    shards = int(config["shards"])
+    return max(shards, len(manifest.get("tasks") or [])) if spsa_is_async(config) else shards
+
+
+def spsa_shard_games(manifest: dict[str, Any], config: dict[str, Any], shard_index: int) -> int:
+    games = config["shard_games"]
+    if shard_index < len(games):
+        return int(games[shard_index])
+    task = next(item for item in manifest["tasks"] if int(item.get("index", -1)) == shard_index)
+    return int(task["progress"]["games"])
+
+
+def grow_spsa_shards(manifest_path: Path, wanted: int, *, lease_seconds: int) -> int:
+    """Add shards to a live run until ``wanted`` are free to claim; return how many were added.
+
+    Shards only set how many tickets are out at once. The number of tickets,
+    their share of an iteration and the schedule stay as they were, so more
+    workers finish the same tuning sooner; results are then applied to values
+    that have moved on a little further since the ticket was issued.
+    """
+    from .tasks import adaptive_claim_lock
+    from .workers import run_pending_task_count
+
+    with adaptive_claim_lock(manifest_path):
+        manifest = load_manifest(manifest_path)
+        config = spsa_config(manifest)
+        if not spsa_is_async(config) or spsa_fully_issued(manifest_path, config):
+            return 0
+        count = wanted - run_pending_task_count(manifest, lease_seconds=lease_seconds)
+        if count <= 0:
+            return 0
+        games = [int(value) for value in config["shard_games"]]
+        usual = max(sorted(set(games)), key=games.count)
+        tasks = list(manifest["tasks"])
+        source = next(task for task in tasks if int(task["progress"]["games"]) == usual)
+        first = max(int(task["index"]) for task in tasks) + 1
+        for index in range(first, first + count):
+            task = json.loads(json.dumps(source).replace(str(source["id"]), f"spsa_{index:04d}"))
+            task["index"] = index
+            task["command"], replaced = re.subn(
+                r"--shard-index \d+", f"--shard-index {index}", str(task["command"]))
+            if replaced != 1:
+                raise SystemExit(f"{source['id']}: cannot derive another SPSA shard from its command")
+            for key in ("claim_worker", "strict_claim_worker"):
+                task.pop(key, None)
+            tasks.append(task)
+        write_json(manifest_path, {**manifest, "tasks": tasks})
+        return count
+
+
+def spsa_fully_issued(manifest_path: Path, config: dict[str, Any]) -> bool:
+    """Whether every ticket of the run has been handed out, so more shards have nothing to do."""
+    try:
+        state = read_json(spsa_state_path(manifest_path))
+        return int(state.get("issued", state["k"])) >= spsa_target_iteration(config)
+    except (OSError, SystemExit, KeyError, TypeError, ValueError):
+        return False
+
+
 def config_digest(config: dict[str, Any]) -> str:
     stable = {
         key: config[key]
@@ -574,7 +635,7 @@ def record_iteration_seconds(state: dict[str, Any], elapsed: float) -> None:
 def spsa_next_payload(manifest_path: Path, shard_index: int) -> dict[str, Any]:
     manifest = load_manifest(manifest_path)
     config = spsa_config(manifest)
-    shards = int(config["shards"])
+    shards = spsa_shard_count(manifest, config)
     if not 0 <= shard_index < shards:
         raise SystemExit(f"SPSA shard index {shard_index} is outside 0..{shards - 1}")
     # Shards live for the whole run, so a stop that waits for active chunks
@@ -720,8 +781,40 @@ def async_ticket_payload(
         "iterations": int(config["iterations"]),
         "plus": dict(ticket["plus"]),
         "minus": dict(ticket["minus"]),
-        "seed": int(config["seed"]) + int(ticket["iteration"]) * int(config["shards"]) + shard_index,
+        # Every ticket has its own block of seeds; an added shard stays inside it.
+        "seed": (
+            int(config["seed"])
+            + int(ticket["iteration"]) * int(config["shards"])
+            + shard_index % int(config["shards"])
+        ),
     }
+
+
+ORPHAN_TICKET_SECONDS = 60.0
+
+
+def take_orphaned_ticket(
+    manifest: dict[str, Any], tickets: dict[str, Any], shard_index: int,
+) -> dict[str, Any] | None:
+    """Give ``shard_index`` the oldest ticket whose shard nobody is playing any more.
+
+    The run ends when every ticket is back. Shards last the whole run, so one
+    whose worker left (a host limit, a cloud VM) may never be claimed again,
+    and the others would wait for its ticket for ever.
+    """
+    from .tasks import task_state
+
+    tasks = {str(task.get("index")): task for task in manifest["tasks"]}
+    for key, ticket in sorted(tickets.items(), key=lambda item: int(item[1]["iteration"])):
+        if (iteration_elapsed_seconds(ticket) or 0.0) < ORPHAN_TICKET_SECONDS:
+            continue
+        if key in tasks and task_state(manifest, tasks[key]) in {"running", "claimed"}:
+            continue
+        # A fresh age, so that it is not handed on again at once.
+        tickets[str(shard_index)] = {**ticket, "created_at": now()}
+        del tickets[key]
+        return tickets[str(shard_index)]
+    return None
 
 
 def async_next_payload(
@@ -736,6 +829,10 @@ def async_next_payload(
         tickets = state["tickets"]
         key = str(shard_index)
         ticket = tickets.get(key)
+        if ticket is None:
+            ticket = take_orphaned_ticket(manifest, tickets, shard_index)
+            if ticket is not None:
+                save_coordinator_state(manifest_path, manifest, state)
         if ticket is None:
             if int(state["issued"]) >= target:
                 if tickets:
@@ -877,10 +974,10 @@ def spsa_submit_payload(
 ) -> dict[str, Any]:
     manifest = load_manifest(manifest_path)
     config = spsa_config(manifest)
-    shards = int(config["shards"])
+    shards = spsa_shard_count(manifest, config)
     if not 0 <= shard_index < shards:
         raise SystemExit(f"SPSA shard index {shard_index} is outside 0..{shards - 1}")
-    expected_games = int(config["shard_games"][shard_index])
+    expected_games = spsa_shard_games(manifest, config, shard_index)
     if games != expected_games or wins < 0 or losses < 0 or draws < 0:
         raise SystemExit(f"SPSA shard {shard_index} expected {expected_games} valid games")
     if wins + losses + draws != games:

@@ -4200,6 +4200,19 @@ def cmd_worker_set(args: argparse.Namespace) -> int:
             pending=pending_tasks,
         )
         active_slots = len(active_worker_ids)
+        if str(manifest.get("kind") or "") == "spsa" and desired_slots > 0:
+            from .spsa import grow_spsa_shards
+
+            # An SPSA run starts with one shard per slot: more slots need more.
+            alive = active_worker_ids or run_active_worker_process_ids(manifest, host, pending=1)
+            added = grow_spsa_shards(
+                manifest_path, len(missing_worker_process_ids(host, desired_slots, alive)),
+                lease_seconds=int(args.lease_seconds),
+            )
+            if added:
+                print(f"worker set: {run_name} shards +{added} for {host}")
+                manifest = load_manifest(manifest_path)
+                pending_tasks = run_pending_task_count(manifest, lease_seconds=int(args.lease_seconds))
         missing_worker_ids = (
             missing_worker_process_ids(host, desired_slots, active_worker_ids)
             if pending_tasks else set()

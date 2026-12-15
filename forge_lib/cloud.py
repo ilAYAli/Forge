@@ -72,7 +72,7 @@ SSH_OPTS = [
 ENTRY_RE = re.compile(r"^(?P<pool>[A-Za-z][\w-]*)(?::(?P<cores>\d+%?|max))?$")
 CLOUD_KEYS = ("profile", "region", "family", "market", "worker_profile", "user", "tailscale_key",
               "engine_repo", "engine_net", "build_host")
-ENGINE_COMMANDS = ("candidate", "reference")
+ENGINE_COMMANDS = ("candidate", "reference", "engine")
 CLOUD_INT_KEYS = ("max_hours", "idle_minutes", "boot_timeout_seconds", "llvm_version")
 
 
@@ -739,7 +739,7 @@ def build_engine(pool: Pool, name: str, family: str, base: str, cached: Path, *,
 
 def _build_engine(pool: Pool, name: str, family: str, base: str, cached: Path, net: Path, *,
                   log: Callable[[str], None]) -> None:
-    commit = base.removeprefix("enyo_")
+    commit, tune = enyo_commit(base)
     repo = expand_path(pool.engine_repo)
     check = subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", f"{commit}^{{commit}}"],
                            capture_output=True, text=True)
@@ -779,8 +779,14 @@ def _build_engine(pool: Pool, name: str, family: str, base: str, cached: Path, n
     log(f"{name}: {base} {result.stdout.strip().removeprefix('==> ')}")
     cached.parent.mkdir(parents=True, exist_ok=True)
     tmp = cached.with_name(f".{base}.tmp")
-    rsync([f"{name}:{src}/build/enyo"], str(tmp))
+    rsync([f"{name}:{src}/{'build-tune' if tune else 'build'}/enyo"], str(tmp))
     tmp.replace(cached)
+
+
+def enyo_commit(base: str) -> tuple[str, bool]:
+    """Commit of an enyo_<commit> binary, and whether it is the _tune build (SPSA)."""
+    name = base.removeprefix("enyo_")
+    return name.removesuffix("_tune"), name.endswith("_tune")
 
 
 def engine_cache(pool: Pool, base: str, *, home_built: bool = False) -> Path:
@@ -812,6 +818,7 @@ def home_build_script(base: str, arch: str, llvm: int) -> str:
     against the native build's node count. Static: the instances' glibc is
     older than the build host's.
     """
+    tune = " -DENYO_TUNE=ON" if enyo_commit(base)[1] else ""
     return f"""set -e
 {{ echo 1000 > /proc/self/oom_score_adj; }} 2>/dev/null || true
 cd ~/.cache/forge/cloud-build/{base}
@@ -838,10 +845,10 @@ git init -q && git add -A && git -c user.name=forge -c user.email=forge@localhos
 build() {{ nice -n 19 cmake --build "$1" -j "$(nproc)" --target enyo; }}
 {{
     CC=$root/bin/clang CXX=$root/bin/clang++ LDFLAGS=-static \
-        cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DENYO_PGO=off
+        cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DENYO_PGO=off{tune}
     build build
     CC=clang-{llvm} CXX=clang++-{llvm} \
-        cmake -S . -B build-verify -DCMAKE_BUILD_TYPE=None -DCMAKE_CXX_FLAGS="-O1 -march=native -DNDEBUG"
+        cmake -S . -B build-verify -DCMAKE_BUILD_TYPE=None -DCMAKE_CXX_FLAGS="-O1 -march=native -DNDEBUG"{tune}
     build build-verify
 }} > ../build.log 2>&1 || {{ tail -30 ../build.log >&2; exit 1; }}
 nodes=$(nice -n 19 ./build-verify/enyo bench | awk '/^Nodes searched:/ {{ print $3 }}')
@@ -852,7 +859,7 @@ echo "nodes=$nodes"
 
 def _build_at_home(pool: Pool, name: str, _family: str, base: str, cached: Path, net: Path, *,
                    log: Callable[[str], None]) -> None:
-    commit, repo = base.removeprefix("enyo_"), expand_path(pool.engine_repo)
+    commit, repo = enyo_commit(base)[0], expand_path(pool.engine_repo)
     arch = FAMILY_ARCH[pool.family]
     log(f"{name}: building {base} for {pool.family} ({arch}) with {net.name}")
     work = f".cache/forge/cloud-build/{base}"
@@ -1016,6 +1023,25 @@ def run_engines(run: str) -> list[Path]:
     return paths
 
 
+def check_work(run: str) -> None:
+    """Refuse a launch when every task of the run is already being played."""
+    from .manifest import load_manifest
+    from .spsa import spsa_config, spsa_fully_issued, spsa_is_async
+    from .workers import run_pending_task_count
+
+    path = run_dir_for_name(run) / "manifest.json"
+    if not path.exists():
+        return
+    manifest = load_manifest(path)
+    if manifest.get("kind") == "spsa" and spsa_is_async(spsa_config(manifest)):
+        # Its shards grow with the workers until the last ticket is out.
+        idle = spsa_fully_issued(path, spsa_config(manifest))
+    else:
+        idle = run_pending_task_count(manifest, lease_seconds=600) == 0
+    if idle:
+        raise CloudError("the run has no work left to hand out; its last games are being played")
+
+
 def has_commit(repo: Path, commit: str) -> bool:
     return subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", f"{commit}^{{commit}}"],
                           capture_output=True).returncode == 0
@@ -1030,7 +1056,7 @@ def check_engines(pool: Pool, run: str) -> None:
             if not path.exists():
                 raise CloudError(f"engine {path} is not on this host, so cloud workers cannot get it")
             continue
-        commit = base.removeprefix("enyo_")
+        commit = enyo_commit(base)[0]
         if engine_cache(pool, base).exists() or engine_cache(pool, base, home_built=True).exists() or has_commit(repo, commit):
             continue
         subprocess.run(["git", "-C", str(repo), "fetch", "-q", "origin"], capture_output=True, timeout=120,
@@ -1326,6 +1352,7 @@ def _scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None
             set_problem(run, pool.name, f"{no_quota} for the smallest {pool.family} instance")
             return 1
         check_tailnet(pool)
+        check_work(run)
         check_engines(pool, run)
         deadline = None if lifetime is None else time.time() + lifetime
         launched = launch(pool, plan, run, lifetime=lifetime)

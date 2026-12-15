@@ -471,6 +471,10 @@ that uses the default workers, labeling included, so it is off by default.
 `forge worker set aws:max --for 20m` removes the instances it starts 20 minutes
 after launch, boot and engine builds included.
 
+An SPSA run takes more workers while it runs, cloud or not: `worker set` adds
+shards for them. The tuning and its number of games stay the same; it finishes
+sooner.
+
 Instances are terminated when their run finishes, is stopped or deleted. As a
 safety net each one also powers itself off (which terminates it) after
 `idle_minutes` without Forge processes and after `max_hours` in any case, so a

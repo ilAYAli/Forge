@@ -93,6 +93,7 @@ def validate_manifest_payload(manifest: dict[str, Any], *, label: str) -> None:
 def load_manifest(path: Path) -> dict[str, Any]:
     import pickle
     cache_path = path.with_suffix(".cache.pkl")
+    manifest_mtime = None
     try:
         manifest_mtime = path.stat().st_mtime_ns
         if cache_path.stat().st_mtime_ns >= manifest_mtime:
@@ -106,6 +107,9 @@ def load_manifest(path: Path) -> dict[str, Any]:
         _tmp = cache_path.with_name(f".{cache_path.name}.{os.getpid()}.tmp")
         with open(_tmp, "wb") as _f:
             pickle.dump(manifest, _f, protocol=pickle.HIGHEST_PROTOCOL)
+        if manifest_mtime is not None:
+            # As old as what was read: the manifest may have been replaced since.
+            os.utime(_tmp, ns=(manifest_mtime, manifest_mtime))
         os.replace(_tmp, cache_path)
     except OSError:
         pass
