@@ -3065,24 +3065,25 @@ def cmd_del(args: argparse.Namespace) -> int:
         for name in kept:
             print(f"kept: {name}")
         return 0
-    from .workers import cleanup_worker_run_cache
+    from .cloud import release_runs
+    from .workers import cleanup_worker_run_caches
 
+    if len(targets) > 1:
+        print(f"deleting {len(targets)} runs; first their files on the workers", flush=True)
+    # Stopped runs leave worker-local state (resume checkpoints, locks,
+    # partial outputs) on every worker; remove it with the runs.
+    try:
+        cleanup = cleanup_worker_run_caches(targets)
+    except (OSError, SystemExit, ValueError) as exc:
+        cleanup = {"workers": str(exc)}
+    for host, detail in sorted(cleanup.items()):
+        if detail != "ok":
+            print(f"worker cleanup {host}: {detail}", file=sys.stderr)
+    release_runs([path.name for path in targets])
     for path in targets:
-        # Stopped runs leave worker-local state (resume checkpoints, locks,
-        # partial outputs) on every worker; remove it with the run.
-        try:
-            cleanup = cleanup_worker_run_cache(path)
-        except (OSError, SystemExit, ValueError) as exc:
-            cleanup = {"workers": str(exc)}
-        for host, detail in sorted(cleanup.items()):
-            if detail != "ok":
-                print(f"{path.name}: worker cleanup {host}: {detail}", file=sys.stderr)
-        from .cloud import release_run
-
-        release_run(path.name)
         remove_run_dir(path)
         mark_deleted_run_for_web(path.name)
-        print(f"deleted: {path.name}")
+        print(f"deleted: {path.name}", flush=True)
     for name in kept:
         print(f"kept: {name}")
     return 0

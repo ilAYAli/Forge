@@ -1532,77 +1532,103 @@ def cleanup_run_pid_files_command(cache_dir: str, run_name: str) -> str:
     return pid_files_kill_script(cache_dir, [f"{shlex.quote(run_name)}-*.pid"])
 
 
-def cleanup_worker_run_cache_command(worker: dict[str, Any], run_name: str) -> str:
-    """Return a guarded removal command for one run's worker-local state."""
-    safe_run = validate_run_name(run_name)
+def cleanup_worker_run_cache_command(worker: dict[str, Any], run_names: list[str]) -> str:
+    """Return a guarded removal command for the worker-local state of some runs."""
+    safe_runs = " ".join(shlex.quote(validate_run_name(name)) for name in run_names)
     raw_cache = worker_cache_dir(worker)
     preamble = worker_cache_dir_shell_preamble(worker)
     cache_ref = "$_FORGE_CACHE" if preamble else shlex.quote(raw_cache)
     script = (
-        f"cache_dir={cache_ref}; "
-        f"target=\"$cache_dir/worker-state/{safe_run}\"; "
-        "case \"$target\" in \"$cache_dir\"/worker-state/*) ;; *) exit 2;; esac; "
-        "test -d \"$target\" || exit 0; "
-        "rm -rf -- \"$target\""
+        f"cache_dir={cache_ref}; failed=0; "
+        f"for run in {safe_runs}; do "
+        "target=\"$cache_dir/worker-state/$run\"; "
+        "test -d \"$target\" || continue; "
+        "rm -rf -- \"$target\" || failed=1; "
+        "done; exit $failed"
     )
     return f"{preamble}\n{script}" if preamble else script
 
 
+# Runs named in one cleanup command, to stay clear of the command line limit.
+CLEANUP_BATCH_RUNS = 200
+
+
 def cleanup_worker_run_cache(run_dir: Path, *, timeout: float = 30.0) -> dict[str, str]:
-    """Remove only ``worker-state/<run>`` after a completed run.
+    """Remove only ``worker-state/<run>`` after a completed run."""
+    return cleanup_worker_run_caches([run_dir], timeout=timeout)
+
+
+def cleanup_worker_run_caches(run_dirs: list[Path], *, timeout: float = 30.0) -> dict[str, str]:
+    """Remove ``worker-state/<run>`` of these runs, with one connection per worker.
 
     Source artefacts, virtual environments, inventories, and task-input caches
     are intentionally retained: they can be shared by other runs.  Older runs
     without an explicit remote ``cache_dir`` may have used the historical
     ``/tmp/forge-cache`` default, so clean that same scoped directory too.
+    ``timeout`` is for one run; more runs get more time.
     """
-    worker_paths = [run_dir / RUN_WORKERS_NAME]
     try:
         configured_workers_path = default_workers_path()
     except SystemExit:
         configured_workers_path = None
-    if configured_workers_path is not None and configured_workers_path not in worker_paths:
-        worker_paths.append(configured_workers_path)
-    run_name = validate_run_name(run_dir.name)
+    configured = (
+        load_workers(configured_workers_path)
+        if configured_workers_path is not None and configured_workers_path.exists() else []
+    )
     results: dict[str, str] = {}
-    targets: list[tuple[str, dict[str, Any]]] = []
-    seen: set[tuple[bool, str, str]] = set()
-    for workers_path in worker_paths:
-        if not workers_path.exists():
+    targets: dict[tuple[bool, str, str], tuple[dict[str, Any], list[str]]] = {}
+    for run_dir in run_dirs:
+        try:
+            run_name = validate_run_name(run_dir.name)
+        except SystemExit as exc:
+            results[f"run {run_dir.name}"] = f"error: {exc}"
             continue
-        for worker in load_workers(workers_path):
+        workers_path = run_dir / RUN_WORKERS_NAME
+        own: list[dict[str, Any]] = []
+        if workers_path.exists() and workers_path != configured_workers_path:
+            try:
+                own = load_workers(workers_path)
+            except (OSError, SystemExit, ValueError) as exc:
+                # One unreadable run must not keep the others from being cleaned.
+                results[f"workers of {run_name}"] = f"error: {exc}"
+        for worker in [*own, *configured]:
             variants = [worker]
             if not is_local_worker(worker) and not worker.get("cache_dir"):
                 # The run could have started before the safe home-cache default.
                 variants.append({**worker, "cache_dir": "/tmp/forge-cache"})
             for variant in variants:
                 key = (is_local_worker(variant), str(variant["host"]), worker_cache_dir(variant))
-                if key in seen:
-                    continue
-                seen.add(key)
-                targets.append((str(variant["host"]), variant))
+                names = targets.setdefault(key, (variant, []))[1]
+                if run_name not in names:
+                    names.append(run_name)
 
-    def clean(target: tuple[str, dict[str, Any]]) -> tuple[str, str]:
-        host, worker = target
-        script = cleanup_worker_run_cache_command(worker, run_name)
-        command = (
-            ["sh", "-lc", script]
-            if is_local_worker(worker)
-            else ["ssh", *SSH_OPTS, host, managed_remote_script(script)]
-        )
-        try:
-            result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
-        except (subprocess.TimeoutExpired, OSError) as exc:
-            return host, f"error: {exc}"
-        if result.returncode:
-            detail = (result.stderr or result.stdout).strip().replace("\n", " ")
-            return host, f"error: {detail or f'rc={result.returncode}'}"
+    def clean(target: tuple[dict[str, Any], list[str]]) -> tuple[str, str]:
+        worker, run_names = target
+        host = str(worker["host"])
+        for start in range(0, len(run_names), CLEANUP_BATCH_RUNS):
+            batch = run_names[start:start + CLEANUP_BATCH_RUNS]
+            script = cleanup_worker_run_cache_command(worker, batch)
+            command = (
+                ["sh", "-lc", script]
+                if is_local_worker(worker)
+                else ["ssh", *SSH_OPTS, host, managed_remote_script(script)]
+            )
+            try:
+                result = subprocess.run(command, capture_output=True, text=True,
+                                        timeout=timeout + 5.0 * (len(batch) - 1))
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                if isinstance(exc, subprocess.TimeoutExpired):
+                    return host, f"error: timed out after {exc.timeout:g}s"
+                return host, f"error: {exc}"
+            if result.returncode:
+                detail = (result.stderr or result.stdout).strip().replace("\n", " ")
+                return host, f"error: {detail or f'rc={result.returncode}'}"
         return host, "ok"
 
     if not targets:
         return results
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(targets)) as executor:
-        for host, result in executor.map(clean, targets):
+        for host, result in executor.map(clean, targets.values()):
             previous = results.get(host)
             results[host] = result if previous in {None, "ok"} else previous
     return results

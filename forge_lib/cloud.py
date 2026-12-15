@@ -1388,24 +1388,36 @@ def forget_hosts(run: str, names: set[str]) -> None:
 
 def release_run(run: str, *, log: Callable[[str], None] = print) -> int:
     """Terminate every cloud worker of a run; never raises."""
+    return release_runs([run], log=log)
+
+
+def release_runs(runs: list[str], *, log: Callable[[str], None] = print) -> int:
+    """Terminate every cloud worker of these runs, with one query per pool; never raises."""
+    if not runs:
+        return 0
     try:
         pools = cloud_pools()
     except SystemExit:
         return 0
+    wanted = set(runs)
+    label = runs[0] if len(runs) == 1 else f"{len(runs)} runs"
     terminated = 0
     for pool in pools.values():
         try:
-            instances = list_instances(pool, run, states="pending,running,stopping,stopped")
+            instances = [item for item in list_instances(pool, runs[0] if len(runs) == 1 else None,
+                                                         states="pending,running,stopping,stopped")
+                         if item.run in wanted]
             terminate(pool, [item.id for item in instances])
         except CloudError as exc:
-            log(f"cloud: {run}: could not release {pool.name} workers: {exc}")
+            log(f"cloud: {label}: could not release {pool.name} workers: {exc}")
             continue
         for item in instances:
             set_ssh_host(item.name, None)
-        forget_hosts(run, {item.name for item in instances})
+        for run in sorted({item.run for item in instances}):
+            names = [item.name for item in instances if item.run == run]
+            forget_hosts(run, set(names))
+            log(f"cloud: {run}: terminated " + " ".join(names))
         terminated += len(instances)
-        if instances:
-            log(f"cloud: {run}: terminated " + " ".join(item.name for item in instances))
     return terminated
 
 
