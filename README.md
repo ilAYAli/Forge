@@ -463,6 +463,9 @@ fewest instances that cover `N` (64 cores is one `c7a.16xlarge`, 80 is a
 `16xlarge` and a `4xlarge`). A pool with `"enabled": true` is added to every run
 that uses the default workers, labeling included, so it is off by default.
 
+`forge worker set aws:max --for 20m` removes the instances it starts 20 minutes
+after launch, boot and engine builds included.
+
 Instances are terminated when their run finishes, is stopped or deleted. As a
 safety net each one also powers itself off (which terminates it) after
 `idle_minutes` without Forge processes and after `max_hours` in any case, so a

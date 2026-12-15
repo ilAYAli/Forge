@@ -143,8 +143,18 @@ class CloudEntryTests(unittest.TestCase):
                 mock.patch.object(cloud, "spawn_scale") as spawn, \
                 mock.patch.object(workers, "set_host_limit") as set_host_limit:
             self.assertEqual(workers.cmd_worker_set(args), 0)
-        spawn.assert_called_once_with("aws", 0, "r")
+        spawn.assert_called_once_with("aws", 0, "r", None)
         set_host_limit.assert_not_called()
+
+    def test_worker_set_for_limits_the_pools_time(self) -> None:
+        import argparse
+        args = argparse.Namespace(worker="aws:max", run="r", lease_seconds=600, duration="20m")
+        with mock.patch.object(workers, "configured_coordinator_runs", return_value=None), \
+                mock.patch.object(cloud, "cloud_pools", return_value=POOLS), \
+                mock.patch.object(workers, "worker_run_paths", return_value=[("r", Path("m"), Path("w"))]), \
+                mock.patch.object(cloud, "spawn_scale") as spawn:
+            self.assertEqual(workers.cmd_worker_set(args), 0)
+        spawn.assert_called_once_with("aws", None, "r", 1200.0)
 
     def test_hosts_and_unknown_pools_are_not_cloud_entries(self) -> None:
         for entry in ("pwa-llm", "pwa-llm:8", "gcp:64", "aws=linux:4"):
@@ -219,6 +229,8 @@ class UserDataTests(unittest.TestCase):
     def test_has_both_safety_shutdowns(self) -> None:
         script = self.script(max_hours=3, idle_minutes=7)
         self.assertIn('shutdown -h +180 "forge-cloud lifetime reached"', script)
+        limited = cloud.user_data(cloud.Pool(name="aws"), authkey="x", public_key="k", lifetime=1200.0)
+        self.assertIn("shutdown -h +25 ", limited)
         self.assertIn("-ge 420 ]", script)
         self.assertIn("systemctl enable --now forge-cloud-idle.timer", script)
 
@@ -264,6 +276,7 @@ class ScaleTests(unittest.TestCase):
             mock.patch.object(cloud, "set_ssh_host"),
             mock.patch.object(cloud, "bring_up", return_value=True),
             mock.patch.object(cloud, "check_tailnet"),
+            mock.patch.object(cloud, "check_engines"),
         ]
         self.mocks = [patch.start() for patch in patches]
         for patch in patches:
@@ -284,6 +297,21 @@ class ScaleTests(unittest.TestCase):
         plan = launch.call_args.args[1]
         self.assertLessEqual(sum(C7A[name]["cores"] for name in plan), 100)
         self.assertEqual(plan[0], "c7a.16xlarge")
+
+    def test_lifetime_removes_only_the_instances_it_started(self) -> None:
+        mine = self.instance("aaaa", "c7a.16xlarge", "t1")
+        other = self.instance("bbbb", "c7a.16xlarge", "t2")
+        clock = [1000.0]
+        with mock.patch.object(cloud, "list_instances", side_effect=[[], [mine, other]]), \
+                mock.patch.object(cloud, "free_vcpus", return_value=64), \
+                mock.patch.object(cloud, "launch", return_value=[mine]) as launch, \
+                mock.patch.object(cloud.time, "time", side_effect=lambda: clock[0]), \
+                mock.patch.object(cloud.time, "sleep", side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
+            self.assertEqual(cloud.scale(self.pool, "r", 64, log=lambda _m: None, lifetime=1200.0), 0)
+        self.assertEqual(launch.call_args.kwargs["lifetime"], 1200.0)
+        self.assertEqual(clock[0], 2200.0)
+        self.terminate.assert_called_once_with(self.pool, [mine.id])
+        self.drain.assert_called_once_with(mine, "r")
 
     def test_scales_down_newest_first_and_drains(self) -> None:
         current = [self.instance("aaaa", "c7a.16xlarge", "t1"), self.instance("bbbb", "c7a.4xlarge", "t2")]
@@ -345,7 +373,7 @@ class ScaleTests(unittest.TestCase):
                 {"name": "reference", "path": str(root / "missing")},
             ]}}))
             with mock.patch.object(cloud, "run_dir_for_name", return_value=run_dir):
-                self.assertEqual(cloud.run_engines("r"), [candidate, root / "stockfish"])
+                self.assertEqual(cloud.run_engines("r"), [candidate, root / "stockfish", root / "missing"])
 
     def test_install_engine_copies_links_and_rebuilds_enyo(self) -> None:
         pool = cloud.Pool(name="aws")
@@ -448,6 +476,34 @@ class BringUpTests(unittest.TestCase):
                 mock.patch.object(cloud, "join_run", return_value=True):
             self.assertTrue(cloud.bring_up(cloud.Pool(name="aws"), instance, "r", log=lambda _m: None))
         self.assertFalse(provision.call_args.kwargs["pool_engines"])
+
+
+class EngineCheckTests(unittest.TestCase):
+    def test_missing_enyo_needs_its_commit_and_others_need_the_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            git = ["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@t"]
+            subprocess.run([*git, "init", "-q"], check=True)
+            subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+            commit = subprocess.run([*git, "rev-parse", "--short", "HEAD"], capture_output=True, text=True,
+                                    check=True).stdout.strip()
+            pool = cloud.Pool(name="aws", engine_repo=tmp)
+            for name, error in ((f"enyo_{commit}", None), ("enyo_0000000", "commit 0000000 not found"),
+                                ("stockfish", "is not on this host")):
+                with mock.patch.object(cloud, "run_engines", return_value=[root / name]), \
+                        mock.patch.object(cloud, "cache_dir", return_value=root):
+                    if error is None:
+                        cloud.check_engines(pool, "r")
+                    else:
+                        with self.assertRaisesRegex(cloud.CloudError, error):
+                            cloud.check_engines(pool, "r")
+
+    def test_join_failure_names_the_failed_command(self) -> None:
+        result = subprocess.CompletedProcess([], 1, stdout=(
+            "deploy: run=r\n  FAILED aws-1/linux [192 slots]: setup rc=1\n         ok\n"
+            "         candidate: command failed rc=127 (path=~/e): No such file or directory\n"),
+            stderr="worker set: inspect with: forge status r --verbose\n")
+        self.assertIn("candidate: command failed rc=127", cloud.failure_detail(result))
 
 
 class TailnetTests(unittest.TestCase):

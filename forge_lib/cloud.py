@@ -31,6 +31,7 @@ import concurrent.futures
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -57,6 +58,7 @@ CANONICAL_OWNER = "099720109477"
 UBUNTU_IMAGE = "ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-amd64-server-*"
 QUOTA_CODES = {"on-demand": "L-1216C47A", "spot": "L-34B43A08"}
 LIVE_STATES = "pending,running"
+LIFETIME_GRACE_MINUTES = 5
 SSH_OPTS = [
     "-o", "BatchMode=yes",
     "-o", "ConnectTimeout=10",
@@ -508,12 +510,17 @@ def image_id(pool: Pool) -> str:
     return str(ami)
 
 
-def user_data(pool: Pool, *, authkey: str, public_key: str) -> str:
+def user_data(pool: Pool, *, authkey: str, public_key: str, lifetime: float | None = None) -> str:
     user = shlex.quote(pool.user)
+    minutes = pool.max_hours * 60
+    if lifetime is not None:
+        # The coordinator removes the instance on time (expire); this is for
+        # when it cannot.
+        minutes = min(minutes, math.ceil(lifetime / 60) + LIFETIME_GRACE_MINUTES)
     idle = max(1, pool.idle_minutes)
     return f"""#!/bin/bash
 set -eux
-shutdown -h +{pool.max_hours * 60} "forge-cloud lifetime reached"
+shutdown -h +{minutes} "forge-cloud lifetime reached"
 TOKEN=$(curl -sX PUT http://169.254.169.254/latest/api/token -H "X-aws-ec2-metadata-token-ttl-seconds: 300")
 IID=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/instance-id)
 NAME=aws-${{IID: -8}}
@@ -566,7 +573,7 @@ touch {READY_FILE}
 """
 
 
-def launch(pool: Pool, types: list[str], run: str) -> list[Instance]:
+def launch(pool: Pool, types: list[str], run: str, *, lifetime: float | None = None) -> list[Instance]:
     key_path = expand_path(pool.tailscale_key)
     if not key_path.exists() or not key_path.read_text(encoding="utf-8").strip():
         raise CloudError(f"missing Tailscale auth key: {key_path}")
@@ -574,7 +581,8 @@ def launch(pool: Pool, types: list[str], run: str) -> list[Instance]:
     worker_key()
     sg = security_group(pool)
     ami = image_id(pool)
-    script = user_data(pool, authkey=key_path.read_text(encoding="utf-8").strip(), public_key=coordinator_public_key())
+    script = user_data(pool, authkey=key_path.read_text(encoding="utf-8").strip(),
+                       public_key=coordinator_public_key(), lifetime=lifetime)
     market = []
     if pool.market == "spot":
         market = ["--instance-market-options",
@@ -828,7 +836,9 @@ def run_engines(run: str) -> list[Path]:
 
     A run may name engines directly (~/assets/engines/enyo_fc5052b,
     ~/assets/engines/stockfish) instead of through the pool's engine links;
-    a cloud worker that lacks one fails setup and never joins.
+    a cloud worker that lacks one fails setup and never joins.  One missing
+    on the coordinator (paused when it was deployed) is still returned:
+    enyo_<commit> is built from source, so only its commit is needed.
     """
     try:
         manifest = read_json(run_dir_for_name(run) / "manifest.json")
@@ -841,9 +851,32 @@ def run_engines(run: str) -> list[Path]:
         if not isinstance(item, dict) or str(item.get("name")) not in ENGINE_COMMANDS or not item.get("path"):
             continue
         path = expand_path(str(item["path"]))
-        if path.exists() and path not in paths:
+        if path not in paths:
             paths.append(path)
     return paths
+
+
+def has_commit(repo: Path, commit: str) -> bool:
+    return subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", f"{commit}^{{commit}}"],
+                          capture_output=True).returncode == 0
+
+
+def check_engines(pool: Pool, run: str) -> None:
+    """Refuse a launch whose instances could not get the run's engines."""
+    repo = expand_path(pool.engine_repo)
+    for path in run_engines(run):
+        base = path.resolve().name
+        if not base.startswith("enyo_"):
+            if not path.exists():
+                raise CloudError(f"engine {path} is not on this host, so cloud workers cannot get it")
+            continue
+        commit = base.removeprefix("enyo_")
+        if (pool.state_dir / "engines" / pool.family / base).exists() or has_commit(repo, commit):
+            continue
+        subprocess.run(["git", "-C", str(repo), "fetch", "-q", "origin"], capture_output=True, timeout=120,
+                       stdin=subprocess.DEVNULL)
+        if not has_commit(repo, commit):
+            raise CloudError(f"cannot build {base} for cloud workers: commit {commit} not found in {repo}")
 
 
 def provision(pool: Pool, instance: Instance, ip: str, *, log: Callable[[str], None],
@@ -959,21 +992,32 @@ def sync_run_inputs(instance: Instance, run: str) -> None:
         rsync([str(path) for path in paths], f"{instance.name}:/", "--relative", "--omit-dir-times")
 
 
-def join_run(pool: Pool, instance: Instance, run: str, *, log: Callable[[str], None]) -> bool:
+def failure_detail(result: subprocess.CompletedProcess[str]) -> str:
+    """The line of a failed ``forge worker set`` that says what went wrong."""
+    lines = [line.strip() for line in f"{result.stdout}\n{result.stderr}".splitlines() if line.strip()]
+    for marker in ("command failed", "FAILED", "failed"):
+        for line in lines:
+            if marker in line:
+                return line
+    return lines[-1] if lines else f"rc={result.returncode}"
+
+
+def join_run(pool: Pool, instance: Instance, run: str, *, log: Callable[[str], None]) -> None:
     sync_run_inputs(instance, run)
     family = instance.type.split(".", 1)[0]
     nets = run_nets(run)
     for engine in run_engines(run):
         install_engine(pool, instance.name, family, engine, log=log, nets=nets)
+    detail = ""
     for attempt in range(6):
         result = forge_cli("worker", "set", f"{instance.name}={pool.worker_profile}:max", run, "--no-notify")
         if result.returncode == 0:
             log(f"{instance.name}: joined {run}")
-            return True
-        detail = (result.stderr or result.stdout).strip().splitlines()
-        log(f"{instance.name}: worker set failed ({detail[-1] if detail else result.returncode}); retrying")
+            return
+        detail = failure_detail(result)
+        log(f"{instance.name}: worker set failed ({detail}); retrying")
         time.sleep(20)
-    return False
+    raise CloudError(f"could not join the run: {detail}")
 
 
 def bring_up(pool: Pool, instance: Instance, run: str, *, log: Callable[[str], None]) -> bool:
@@ -986,9 +1030,8 @@ def bring_up(pool: Pool, instance: Instance, run: str, *, log: Callable[[str], N
             log(f"{instance.name}: {run} is no longer active; terminating")
             terminate(pool, [instance.id])
             return False
-        if join_run(pool, instance, run, log=log):
-            return True
-        problem = "could not join the run"
+        join_run(pool, instance, run, log=log)
+        return True
     except (CloudError, OSError, subprocess.SubprocessError) as exc:
         problem = str(exc)
         log(f"{instance.name}: {problem}")
@@ -1006,16 +1049,43 @@ def drain(instance: Instance, run: str) -> None:
     forge_cli("worker", "set", f"{instance.name}:0", run, "--force", "--no-notify")
 
 
-def scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None] = print) -> int:
-    """Bring a run's cloud capacity in this pool to ``cores`` (None: as much as the quota allows)."""
+def expire(pool: Pool, run: str, instances: list[Instance], deadline: float, *,
+           log: Callable[[str], None]) -> None:
+    """Remove the instances of a ``--for`` request at its deadline, unless they are gone already."""
+    ids = {item.id for item in instances}
+    while (left := deadline - time.time()) > 0:
+        time.sleep(min(60.0, left))
+    with run_lock(run):
+        live = [item for item in list_instances(pool, run) if item.id in ids]
+        if not live:
+            return
+        try:
+            for instance in live:
+                drain(instance, run)
+        finally:
+            terminate(pool, [item.id for item in live])
+        for instance in live:
+            set_ssh_host(instance.name, None)
+        forget_hosts(run, {item.name for item in live})
+    log(f"cloud: {run} {pool.name} time is up; terminated " + " ".join(item.name for item in live))
+
+
+def scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None] = print,
+          lifetime: float | None = None) -> int:
+    """Bring a run's cloud capacity in this pool to ``cores`` (None: as much as the quota allows).
+
+    Instances started with a ``lifetime`` (seconds from launch) are removed
+    when it ends; this call then lasts until that is done.
+    """
     try:
-        return _scale(pool, run, cores, log=log)
+        return _scale(pool, run, cores, log=log, lifetime=lifetime)
     except (CloudError, OSError, subprocess.SubprocessError) as exc:
         set_problem(run, pool.name, str(exc))
         raise
 
 
-def _scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None]) -> int:
+def _scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None],
+           lifetime: float | None = None) -> int:
     requested_zero = cores == 0
     if requested_zero:
         clear_problems(run, pool.name)
@@ -1068,12 +1138,17 @@ def _scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None
             set_problem(run, pool.name, f"{no_quota} for the smallest {pool.family} instance")
             return 1
         check_tailnet(pool)
-        launched = launch(pool, plan, run)
+        check_engines(pool, run)
+        deadline = None if lifetime is None else time.time() + lifetime
+        launched = launch(pool, plan, run, lifetime=lifetime)
         clear_problems(run, pool.name)
         log(f"cloud: {run} {pool.name} cores={have}->{have + sum(types[i.type]['cores'] for i in launched)}; "
-            "starting " + " ".join(f"{i.name}({i.type})" for i in launched))
+            "starting " + " ".join(f"{i.name}({i.type})" for i in launched)
+            + (f" until {time.strftime('%H:%M', time.localtime(deadline))}" if deadline is not None else ""))
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(launched))) as executor:
         results = list(executor.map(lambda item: bring_up(pool, item, run, log=log), launched))
+    if deadline is not None and any(results):
+        expire(pool, run, launched, deadline, log=log)
     return 0 if all(results) else 1
 
 
@@ -1171,13 +1246,14 @@ def cloud_log_path(run: str) -> Path:
     return run_dir_for_name(run) / "cloud.log"
 
 
-def spawn_scale(pool_name: str, cores: int | None, run: str) -> None:
+def spawn_scale(pool_name: str, cores: int | None, run: str, lifetime: float | None = None) -> None:
     path = cloud_log_path(run)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as handle:
         subprocess.Popen(
             outliving_command([sys.executable, str(script_path()), "cloud", "scale",
-                               f"{pool_name}:{'max' if cores is None else cores}", run]),
+                               f"{pool_name}:{'max' if cores is None else cores}", run,
+                               *([] if lifetime is None else ["--for", f"{math.ceil(lifetime / 60)}m"])]),
             stdin=subprocess.DEVNULL, stdout=handle, stderr=subprocess.STDOUT, start_new_session=True,
         )
 
@@ -1207,13 +1283,16 @@ def cmd_cloud(args: argparse.Namespace) -> int:
 
 
 def _cmd_cloud(args: argparse.Namespace) -> int:
+    from .holds import parse_duration
+
     command = args.cloud_command
     if command == "scale":
         pools = cloud_pools()
         parsed = parse_cloud_entry(args.spec, pools)
         if parsed is None:
             raise SystemExit(f"cloud: expected POOL:CORES or POOL:max, got {args.spec!r}")
-        return scale(pools[parsed[0]], args.run, parsed[1], log=_log)
+        lifetime = parse_duration(args.duration) if args.duration else None
+        return scale(pools[parsed[0]], args.run, parsed[1], log=_log, lifetime=lifetime)
     if command == "ls":
         pool = _pool()
         types = instance_types(pool)
@@ -1271,6 +1350,8 @@ def add_cloud_parser(sub: Any) -> None:
     scale_parser = cloud_sub.add_parser("scale", help="Set a run's cloud cores: POOL:CORES or POOL:max (0 removes).")
     scale_parser.add_argument("spec")
     scale_parser.add_argument("run")
+    scale_parser.add_argument("--for", dest="duration",
+                              help="Remove the instances this starts after this long, boot included (20m, 3h).")
     cloud_sub.add_parser("ls", help="List cloud workers.")
     down = cloud_sub.add_parser("down", help="Terminate cloud workers (default: all).")
     down.add_argument("names", nargs="*", help="Worker names or instance ids.")

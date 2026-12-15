@@ -230,7 +230,8 @@ def add_worker_set_options(parser: argparse.ArgumentParser) -> None:
         help="Without a run: why the host is limited (shown in forge status). The reason owns the limit: "
         "host:max --reason R clears only R's limit, plain host:max clears all but runs' limits.",
     )
-    parser.add_argument("--for", dest="duration", help="Without a run: clear the limit automatically after this long (30m, 3h, 1d).")
+    parser.add_argument("--for", dest="duration", help="Without a run: clear the limit automatically after this long (30m, 3h, 1d). "
+                        "For a cloud pool: remove the instances this starts after this long, boot included.")
     parser.add_argument(
         "--own",
         action="store_true",

@@ -4095,11 +4095,15 @@ def cmd_worker_set(args: argparse.Namespace) -> int:
         # Never fall through to a host limit for a pool (it is not a host).
         raise SystemExit(f"worker set: {args.worker}: give {pool}:CORES, {pool}:0 or {pool}:max")
     if cloud_request is not None:
+        from .holds import parse_duration
+
         pool_name, cores = cloud_request
+        lifetime = parse_duration(args.duration) if getattr(args, "duration", None) else None
         for run_name, _manifest_path, _workers_path in worker_run_paths(args.run, lease_seconds=args.lease_seconds):
-            spawn_scale(pool_name, cores, run_name)
+            spawn_scale(pool_name, cores, run_name, lifetime)
             print(f"worker set: {run_name} {pool_name}:{'max' if cores is None else cores} "
-                  f"scaling in the background (log: {cloud_log_path(run_name)})")
+                  + (f"for {args.duration} " if lifetime is not None else "")
+                  + f"scaling in the background (log: {cloud_log_path(run_name)})")
         return 0
     if args.run is None:
         return set_host_limit(args)
