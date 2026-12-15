@@ -552,6 +552,10 @@ UNIT
 systemctl daemon-reload
 systemctl enable --now forge-cloud-idle.timer
 export DEBIAN_FRONTEND=noninteractive
+# The region's mirror also carries the security updates; security.ubuntu.com
+# has served them at 150 kB/s, longer than the boot timeout (2026-12-15).
+sed -i 's|http://security.ubuntu.com/ubuntu|http://{pool.region}.ec2.archive.ubuntu.com/ubuntu|g' \
+    /etc/apt/sources.list /etc/apt/sources.list.d/*.sources || true
 apt-get update -q
 apt-get install -yq python3 git rsync make g++
 # Public repositories declared with git@github.com: URLs fetch anonymously.
@@ -640,7 +644,7 @@ def wait_ready(pool: Pool, instance: Instance, *, log: Callable[[str], None]) ->
     reason = "on the tailnet, but setup did not finish or SSH failed"
     if not seen:
         reason = (f"never appeared on this host's tailnet ({tailnet_name(tailscale_status()) or 'unknown'}); "
-                  f"check that {pool.tailscale_key} is valid and from that tailnet")
+                  f"setup was still running, or {pool.tailscale_key} is invalid or from another tailnet")
     raise CloudError(f"not ready after {pool.boot_timeout_seconds}s: {reason}")
 
 

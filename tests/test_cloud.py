@@ -204,6 +204,18 @@ class UserDataTests(unittest.TestCase):
         result = subprocess.run(["bash", "-n"], input=self.script(), text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_security_updates_come_from_the_regions_mirror(self) -> None:
+        script = self.script(region="eu-north-1")
+        command = script[script.index("sed -i "):script.index("apt-get update")]
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "ubuntu.sources"
+            source.write_text("URIs: http://security.ubuntu.com/ubuntu\nSuites: noble-security\n", encoding="utf-8")
+            expression = command.split("'")[1]
+            result = subprocess.run(["sed", expression, str(source)], text=True, capture_output=True, check=True)
+        self.assertEqual(result.stdout,
+                         "URIs: http://eu-north-1.ec2.archive.ubuntu.com/ubuntu\nSuites: noble-security\n")
+        self.assertLess(script.index("sed -i "), script.index("apt-get update"))
+
     def test_has_both_safety_shutdowns(self) -> None:
         script = self.script(max_hours=3, idle_minutes=7)
         self.assertIn('shutdown -h +180 "forge-cloud lifetime reached"', script)
