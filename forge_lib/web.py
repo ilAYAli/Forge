@@ -184,6 +184,12 @@ _HTML = r"""<!DOCTYPE html>
                border-bottom: 1px solid var(--border); user-select: none; }
     .task-td { padding: 2px 14px 2px 0; cursor:text; }
     .task-row:hover { background: var(--bg3); }
+    .host-row .task-td { cursor: pointer; }
+    .host-row .arrow { display: inline-block; margin-right: 5px; }
+    .host-count { color: var(--dim); }
+    .host-group .task-row:not(.host-row) { display: none; }
+    .host-group.open .task-row:not(.host-row) { display: table-row; }
+    .host-group .task-row:not(.host-row) .td-worker { padding-left: 18px; }
     .td-worker { color: var(--blu); }
     .td-label  { color: var(--dim); }
     .td-id     { color: var(--dim); }
@@ -714,10 +720,7 @@ _HTML = r"""<!DOCTYPE html>
         const headers = [...tbl.querySelectorAll('.task-th')];
         const ci = headers.findIndex(th => th.dataset.col === taskSort.col);
         if (ci < 0) return;
-        const tbody = tbl.querySelector('tbody');
-        if (!tbody) return;
-        const rows = [...tbody.querySelectorAll('tr')];
-        rows.sort((a, b) => {
+        const byCol = (a, b) => {
           const av = a.cells[ci]?.dataset.sort ?? '';
           const bv = b.cells[ci]?.dataset.sort ?? '';
           const an = parseFloat(av), bn = parseFloat(bv);
@@ -726,8 +729,12 @@ _HTML = r"""<!DOCTYPE html>
             numeric: true,
             sensitivity: 'base',
           }) * taskSort.dir;
-        });
-        rows.forEach(r => tbody.appendChild(r));
+        };
+        // One tbody per machine: its processes are sorted below its total.
+        const groups = [...tbl.tBodies];
+        groups.forEach(g =>
+          [...g.rows].filter(r => !r.classList.contains('host-row')).sort(byCol).forEach(r => g.appendChild(r)));
+        groups.sort((a, b) => byCol(a.rows[0], b.rows[0])).forEach(g => tbl.appendChild(g));
         tbl.querySelectorAll('.task-th').forEach((th, i) => {
           th.classList.toggle('sorted-asc',  i === ci && taskSort.dir ===  1);
           th.classList.toggle('sorted-desc', i === ci && taskSort.dir === -1);
@@ -786,7 +793,9 @@ _HTML = r"""<!DOCTYPE html>
       });
       if (seen.size > 0) {
         for (const key of Object.keys(openState)) {
-          if (!seen.has(key)) delete openState[key];
+          // A machine between tasks has no rows; remember its state while its run is shown.
+          const owner = key.startsWith('hp_') ? 'rb_' + key.slice(3).split('|')[0] : key;
+          if (!seen.has(owner)) delete openState[key];
         }
       }
     }
@@ -807,6 +816,20 @@ _HTML = r"""<!DOCTYPE html>
       openState[id] = nowOpen;
       const hdr = el.previousElementSibling;
       if (hdr) { const a = hdr.querySelector('.arrow'); if (a) a.classList.toggle('open', nowOpen); }
+      saveUiState();
+    }
+
+    function hostRowId(run, host) {
+      return rbid(run).replace(/^rb_/, 'hp_') + '|' + host;
+    }
+
+    function toggleHost(row) {
+      if (hasTextSelection()) return;
+      const group = row.parentElement;
+      const open = group.classList.toggle('open');
+      row.querySelector('.arrow').classList.toggle('open', open);
+      row.setAttribute('aria-expanded', String(open));
+      openState[group.dataset.host] = open;
       saveUiState();
     }
 
@@ -1019,7 +1042,129 @@ _HTML = r"""<!DOCTYPE html>
     }
     setInterval(tickEtas, 1000);
 
-    function renderTasks(tasks) {
+    // Match results of several processes, pooled from their games like the
+    // run's own totals (sprt_aggregate_fields in status.py).
+    function pooledMatchFields(data) {
+      const counts = (key, separator, length) => {
+        const rows = data.filter(pd => pd.done > 0)
+          .map(pd => String(pd.fields?.[key] ?? '').split(separator))
+          .filter(parts => parts.length === length && parts.every(part => /^\d+$/.test(part)));
+        return rows.length ? rows.reduce((sum, parts) => sum.map((n, i) => n + Number(parts[i])), Array(length).fill(0)) : null;
+      };
+      const wdl = counts('wdl', '/', 3);
+      const games = wdl ? wdl[0] + wdl[1] + wdl[2] : 0;
+      if (!games) return {};
+      const elo = score => 400 * Math.log10(score / (1 - score));
+      const score = (wdl[0] + wdl[1] / 2) / games;
+      const fields = {draw: (100 * wdl[1] / games).toFixed(1)};
+      if (score === 0.5) fields.los = '50.0';
+      fields.elo = score <= 0 ? '-inf' : score >= 1 ? 'inf' : elo(score).toFixed(1);
+
+      const llrs = data.map(pd => String(firstProgressField(pd, ['llr', 'LLR'])).match(/^([-+]?[\d.]+)(?:\/([\d.]+))?/)).filter(Boolean);
+      if (llrs.length) {
+        const llr = llrs.reduce((sum, m) => sum + Number(m[1]), 0);
+        const bounds = new Set(llrs.map(m => m[2]));
+        const bound = bounds.size === 1 ? Number(llrs[0][2]) : 0;
+        fields.llr = llr.toFixed(2) + (bound > 0 ? `/${bound.toFixed(2)} (${(100 * llr / bound).toFixed(0)}%)` : '');
+      }
+
+      // As for a run: an uneven score has no los without a spread between game pairs.
+      const pairs = counts('pentanomial', '-', 5);
+      const n = pairs ? pairs.reduce((a, b) => a + b, 0) : 0;
+      if (n >= 2) {
+        const mean = pairs.reduce((sum, count, i) => sum + count * i / 4, 0) / n;
+        const variance = pairs.reduce((sum, count, i) => sum + count * (i / 4 - mean) ** 2, 0) / (n - 1);
+        if (mean > 0 && mean < 1 && variance > 0) {
+          const error = Math.sqrt(variance / n) * 400 / (Math.LN10 * mean * (1 - mean));
+          fields.elo = elo(mean).toFixed(1);
+          fields.ci = (1.96 * error).toFixed(1);
+          fields.los = (100 * normalCdf(elo(mean) / error)).toFixed(1);
+        }
+      }
+      return fields;
+    }
+
+    function normalCdf(z) {  // Abramowitz & Stegun 26.2.17
+      const t = 1 / (1 + 0.2316419 * Math.abs(z));
+      const tail = Math.exp(-z * z / 2) / Math.sqrt(2 * Math.PI)
+        * t * (0.319381530 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))));
+      return z >= 0 ? 1 - tail : tail;
+    }
+
+    // "1,3,7-9", cut short when a machine has many; the tooltip has it all.
+    function shortRanges(values, limit = 20) {
+      const text = fmtRanges(values);
+      return text.length <= limit ? text : text.slice(0, text.lastIndexOf(',', limit)) + ',…';
+    }
+
+    // One machine's processes as a single row.
+    function hostTotal(tasks, sharedProgress) {
+      const data = tasks.map(t => t.progress_data).filter(Boolean);
+      const sum = (rows, key) => {
+        const values = rows.map(pd => pd[key]).filter(v => typeof v === 'number');
+        return values.length ? values.reduce((a, b) => a + b, 0) : null;
+      };
+      const counted = data.filter(pd => typeof pd.done === 'number' && typeof pd.total === 'number');
+      const units = new Set(counted.map(pd => pd.unit || 'items'));
+      const etas = tasks.filter(t => remainingEtaS(t.progress_data) != null)
+        .sort((a, b) => remainingEtaS(b.progress_data) - remainingEtaS(a.progress_data));
+      const last = etas[0]?.progress_data;
+      // A process has no rate until its first result; count it at its estimate.
+      const rates = data.map(pd => ({rate: pd.rate > 0 ? pd.rate : pd.calibrated_rate}));
+      const total = {output: sum(data, 'output'), rate: sum(rates, 'rate'), fields: pooledMatchFields(data)};
+      if (units.size === 1) {
+        total.unit = [...units][0];
+        // Every SPSA process reports the progress of the whole run.
+        const best = counted.reduce((a, b) => b.done > a.done ? b : a);
+        total.done = sharedProgress ? best.done : sum(counted, 'done');
+        total.total = sharedProgress ? best.total : sum(counted, 'total');
+      }
+      const labels = new Set(tasks.map(t => t.label || ''));
+      const states = {};
+      tasks.forEach(t => { if (t.state && t.state !== 'running') states[t.state] = (states[t.state] || 0) + 1; });
+      return {
+        label: labels.size === 1 ? [...labels][0] : '',
+        states: Object.entries(states).map(([state, n]) => `${n} ${state}`).join(', '),
+        eta: last ? remainingEtaS(last) : null,
+        etaEstimate: !!last?.eta_estimate,
+        rateEstimate: data.some(pd => !(pd.rate > 0) && pd.calibrated_rate > 0),
+        progress_data: total,
+      };
+    }
+
+    function renderHostRow(host, tasks, cols, open, sharedProgress) {
+      const total = hostTotal(tasks, sharedProgress);
+      const pd = total.progress_data;
+      const numbers = tasks.map(t => Number(String(t.worker_id || '').match(/#(\d+)$/)?.[1] ?? 1));
+      const shards = tasks.map(t => Number(t.index));
+      const cell = {
+        worker: [`<span class="arrow${open ? ' open' : ''}">&#9654;</span>${esc(host)}<span class="host-count">#[${esc(shortRanges(numbers))}]`
+          + `${total.states ? ` [${esc(total.states)}]` : ''}</span>`, host],
+        label: [esc(total.label), total.label],
+        shard: [esc(shortRanges(shards)), Math.min(...shards)],
+        progress: [pd.unit ? esc(`${pd.unit}=${pd.done}/${pd.total}`) : '', pd.done ?? ''],
+        output: [pd.output != null ? esc(String(pd.output)) : '', pd.output ?? ''],
+        rate: [pd.rate ? esc((total.rateEstimate ? '~' : '') + fmtRate(pd.rate)) : '', pd.rate ?? ''],
+        eta: [total.eta != null ? esc((total.etaEstimate ? '~' : '') + fmtEta(total.eta)) : '', total.eta ?? 1e9],
+      };
+      for (const {name} of FIELD_TASK_COLS) {
+        const value = pd.fields[name] ?? '';
+        cell[name] = [name === 'elo' && value ? `<span class="${eloClass(value).trim()}">${esc(value)}</span>` : esc(value),
+          value === '' || Number.isNaN(parseFloat(value)) ? value : parseFloat(value)];
+      }
+      const etaAttr = total.eta != null
+        ? ` data-etas="${total.eta}"${total.etaEstimate ? ' data-eta-estimate="1"' : ''}` : '';
+      return `<tr class="task-row host-row" tabindex="0" role="button" aria-expanded="${open}"`
+        + ` title="${tasks.length} processes on ${attrEsc(host)}: #${fmtRanges(numbers)}&#10;shards ${fmtRanges(shards)}&#10;`
+        + `Totals of the tasks they are playing now; eta is when the last one finishes"`
+        + ` onclick="toggleHost(this)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleHost(this)}">`
+        + cols.map(c => {
+          const [html, sort] = cell[c] || ['', ''];
+          return `<td class="task-td ${taskCellClass(c)}" data-sort="${attrEsc(String(sort))}"${c === 'eta' ? etaAttr : ''}>${html}</td>`;
+        }).join('') + `</tr>`;
+    }
+
+    function renderTasks(tasks, run) {
       if (!tasks||!tasks.length) return '';
       const cols = taskColumns(tasks);
       const cg = '<colgroup>' + cols.map(()=>'<col>').join('') + '</colgroup>';
@@ -1028,7 +1173,7 @@ _HTML = r"""<!DOCTYPE html>
         + `<span class="sort-ind">${c}</span>`
         + `<span class="col-resize" onclick="event.stopPropagation()"></span></th>`
       ).join('') + '</tr></thead>';
-      const tbody = '<tbody>' + tasks.map(t => {
+      const taskRow = t => {
         const pd = t.progress_data;
         const etaSec  = remainingEtaS(pd);
         const etaAttr = etaSec!=null
@@ -1037,8 +1182,22 @@ _HTML = r"""<!DOCTYPE html>
         return `<tr class="task-row">` + cols.map(c =>
           `<td class="task-td ${taskCellClass(c)}" data-sort="${esc(taskSortValue(t, c))}"${c==='eta'?etaAttr:''} onclick="selectElementText(this)">${taskCell(t, c)}</td>`
         ).join('') + `</tr>`;
-      }).join('') + '</tbody>';
-      return `<table class="task-table">${cg}${thead}${tbody}</table>`;
+      };
+      const hosts = new Map();
+      for (const t of tasks) {
+        const host = String(t.worker_id || t.worker || '?').replace(/#\d+$/, '');
+        if (!hosts.has(host)) hosts.set(host, []);
+        hosts.get(host).push(t);
+      }
+      const sharedProgress = String(run?.kind || '').toLowerCase() === 'spsa';
+      const bodies = [...hosts].map(([host, own]) => {
+        if (own.length === 1) return `<tbody>${taskRow(own[0])}</tbody>`;
+        const id = hostRowId(String(run?.run || ''), host);
+        const open = resolveOpen(id, false);
+        return `<tbody class="host-group${open ? ' open' : ''}" data-host="${attrEsc(id)}">`
+          + renderHostRow(host, own, cols, open, sharedProgress) + own.map(taskRow).join('') + `</tbody>`;
+      }).join('');
+      return `<table class="task-table">${cg}${thead}${bodies}</table>`;
     }
 
     const GRAPH_COLORS = ['var(--blu)', 'var(--yel)', 'var(--grn)', 'var(--red)', '#b58cff', '#50c9c3'];
@@ -2223,7 +2382,7 @@ _HTML = r"""<!DOCTYPE html>
         const ws = display.active_summary_text ? renderChips(display.active_summary_text) : renderChips(activeFieldText);
         sections.push(makeSection(r.run, 'active',
           `active processes: <b>${active.count}</b>`, 'yel',
-          ws + renderTasks(active.tasks), false
+          ws + renderTasks(active.tasks, r), false
         ));
       }
 
