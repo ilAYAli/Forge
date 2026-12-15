@@ -78,15 +78,16 @@ changes go through `forge coordinator-files exists|cat|mkdir|rm`, which applies
 the same root checks:
 
 - `exists` and `cat` use the read roots;
-- `mkdir` and `rm` use the write roots.
+- `mkdir`, `rm` and `put` (file contents on stdin) use the write roots.
 
 Forge's argument handling hands these commands `~/...` for paths under
 `$HOME`, so they expand `~` first.
 
 ### Log
 
-Each decision is one JSON line in `~/.cache/forge/gate.log` on the
-coordinator, with these keys: `time`, `worker`, `mode`, `allowed`, `kind`,
+Refusals, and every request of a worker in audit mode, are JSON lines in
+`~/.cache/forge/gate.log` on the coordinator (at 5 MB it becomes
+`gate.log.1`), with these keys: `time`, `worker`, `mode`, `allowed`, `kind`,
 `reason`, `command` (truncated) and `error`. `forge gate log` and
 `forge gate list` read this file.
 

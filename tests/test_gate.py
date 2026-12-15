@@ -212,6 +212,21 @@ class GateCommandTests(GateTestCase):
         self.assertIn("refused", result.stderr)
         self.assertFalse(self.log()[-1]["allowed"])
 
+    def test_the_log_keeps_refusals_and_stays_small(self) -> None:
+        allowed, refused = gate.Decision(True, "forge", "forge claim"), gate.Decision(False, "shell", "no")
+        with mock.patch.object(gate, "cache_dir", return_value=self.root / "cache"), \
+                mock.patch.object(gate, "LOG_MAX_BYTES", 2000):
+            gate.log_decision("w", "enforce", "x", allowed)
+            self.assertFalse((self.root / "cache" / "gate.log").exists())
+            gate.log_decision("w", "audit", "x", allowed)
+            gate.log_decision("w", "enforce", "x", refused)
+            self.assertEqual([row["allowed"] for row in self.log()], [True, False])
+            for _ in range(100):
+                gate.log_decision("w", "enforce", "x" * 100, refused)
+        files = sorted((self.root / "cache").glob("gate.log*"))
+        self.assertEqual([path.name for path in files], ["gate.log", "gate.log.1"])
+        self.assertLess(sum(path.stat().st_size for path in files), 5000)
+
     def test_audit_runs_the_request_and_logs_the_decision(self) -> None:
         result = self.run_gate("audit", "echo ran")
         self.assertEqual(0, result.returncode)

@@ -62,6 +62,8 @@ BARRIER_COMMANDS = (
 GIT_FETCH_KEY = "gate_git_fetch"
 
 LOG_NAME = "gate.log"
+# A full log becomes gate.log.1, replacing the one before.
+LOG_MAX_BYTES = 5_000_000
 ROOTS_CACHE_NAME = "gate-roots.json"
 
 
@@ -348,6 +350,13 @@ def decide(command: str, roots: Roots | None = None) -> Decision:
 
 
 def log_decision(worker: str, mode: str, command: str, decision: Decision, error: str | None = None) -> None:
+    """Record a refusal, and in audit mode every request.
+
+    Workers send millions of allowed requests, which say nothing once the gate
+    enforces its rules.
+    """
+    if decision.allowed and mode == "enforce" and not error:
+        return
     record = {
         "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "worker": worker,
@@ -362,8 +371,12 @@ def log_decision(worker: str, mode: str, command: str, decision: Decision, error
     try:
         path = cache_dir() / LOG_NAME
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(record, sort_keys=True) + "\n")
+        with path.with_suffix(".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if path.exists() and path.stat().st_size >= LOG_MAX_BYTES:
+                path.replace(path.with_name(path.name + ".1"))
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(record, sort_keys=True) + "\n")
     except OSError:
         pass
 
@@ -726,7 +739,7 @@ def add_gate_parser(sub: Any, formatter: Any) -> None:
         action = actions.add_parser(name, help=f"{text} All restricted workers if none are named.")
         action.add_argument("hosts", nargs="*")
     actions.add_parser("list", help="Restricted workers, their mode and recent refusals.")
-    log = actions.add_parser("log", help="Recent requests from restricted workers.")
+    log = actions.add_parser("log", help="Recent refusals, and every request of workers in audit mode.")
     log.add_argument("--refused", action="store_true", help="Only refused requests.")
     log.add_argument("-n", "--lines", type=int, default=20)
     gate.set_defaults(func=cmd_gate_admin)
