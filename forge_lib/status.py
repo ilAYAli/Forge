@@ -3222,7 +3222,7 @@ def worker_process_status_rows(
     manifest: dict[str, Any],
     *,
     pending: int,
-    stale_seconds: float = 30.0,
+    stale_seconds: float = WORKER_PROCESS_STALE_SECONDS,
     starved_seconds: float = 15.0,
 ) -> list[dict[str, Any]]:
     directory = worker_process_dir(manifest)

@@ -338,7 +338,7 @@ class WorkerSideTests(unittest.TestCase):
     def test_remote_file_operations_use_coordinator_files(self) -> None:
         calls = []
 
-        def fake_cli(coordinator, args):
+        def fake_cli(coordinator, args, *, input_text=None):
             calls.append(args)
             stdout = "{}" if args[1] == "cat" else ""
             return subprocess.CompletedProcess(args, 0, stdout=stdout, stderr="")
@@ -358,7 +358,7 @@ class WorkerSideTests(unittest.TestCase):
             [["coordinator-files", "cat", "/r/run/manifest.json"],
              ["coordinator-files", "rm", "/r/run/a"],
              ["coordinator-files", "exists", "/r/run/b"],
-             ["coordinator-files", "mkdir", "/r/run/out"]],
+             ["coordinator-files", "put", "/r/run/out/c"]],
             calls,
         )
         # What still goes over plain ssh is rsync only.

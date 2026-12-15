@@ -16284,8 +16284,8 @@ console.log(JSON.stringify(orderDashboardRuns([
                 "worker": "worker-a",
                 "worker_id": "worker-a#3",
                 "state": "idle",
-                "state_since_epoch": 40.0,
-                "heartbeat_epoch": 50.0,
+                "state_since_epoch": -70.0,
+                "heartbeat_epoch": 99.0 - forge.WORKER_PROCESS_STALE_SECONDS - 2.0,
             })
 
             with mock.patch("forge_lib.status.epoch", return_value=100.0):

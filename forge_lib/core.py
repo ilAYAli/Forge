@@ -53,6 +53,17 @@ DEFAULT_REQUIREMENT_TIMEOUT_SECONDS = 15.0
 HEARTBEAT_MIN_INTERVAL_SECONDS = 5.0
 HEARTBEAT_MAX_INTERVAL_SECONDS = 10.0
 HEARTBEAT_DEFAULT_INTERVAL_SECONDS = 10.0
+# Every request from a worker is an SSH login and a Python start on the
+# coordinator, which may be training a net: the more processes a run has, the
+# less often each one reports, so that their number does not set the load.
+RUN_HEARTBEATS_PER_SECOND = 3.0
+RUN_HEARTBEAT_MAX_INTERVAL_SECONDS = 60.0
+# A process is stale after missing two of the longest intervals.
+WORKER_PROCESS_STALE_SECONDS = 150.0
+# A task sends its log while it runs only after this long; its result brings the log anyway.
+LIVE_LOG_AFTER_SECONDS = 60.0
+# Files up to this many bytes together go to the coordinator in one request.
+PUT_MAX_BYTES = 1_000_000
 WORK_IDLE_POLL_SECONDS = 5.0
 DEFAULT_DEPLOY_WORK_IDLE_SECONDS = 120.0
 LAUNCH_REQUEST_LEASE_SECONDS = 300
@@ -90,12 +101,14 @@ def run_process_command(
     *,
     timeout: float | None = None,
     tracker: "ProcessTracker | None" = None,
+    input_text: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     if tracker is not None:
         return tracker.run(command, timeout=timeout)
     return subprocess.run(
         command,
         text=True,
+        **({} if input_text is None else {"input": input_text}),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         check=False,
@@ -109,11 +122,13 @@ def run_process_command_with_retries(
     timeout: float | None = None,
     tracker: "ProcessTracker | None" = None,
     retries: int = 0,
+    input_text: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
+    extra = {} if input_text is None else {"input_text": input_text}
     attempts = max(1, retries + 1)
     result: subprocess.CompletedProcess[str] | None = None
     for attempt in range(attempts):
-        result = run_process_command(command, timeout=timeout, tracker=tracker)
+        result = run_process_command(command, timeout=timeout, tracker=tracker, **extra)
         if not transient_ssh_transport_failure(command, result) or attempt + 1 >= attempts:
             return result
         delay = SSH_TRANSIENT_RETRY_DELAY_SECONDS * (attempt + 1)

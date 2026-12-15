@@ -24,6 +24,7 @@ the rules can be checked against real traffic before they are enforced.
 from __future__ import annotations
 
 import argparse
+import base64
 import fcntl
 import json
 import os
@@ -395,7 +396,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
     return 1  # not reached
 
 
-FILE_OPS = {"exists": False, "cat": False, "mkdir": True, "rm": True}
+FILE_OPS = {"exists": False, "cat": False, "mkdir": True, "rm": True, "put": True}
 
 
 def cmd_coordinator_files(args: argparse.Namespace) -> int:
@@ -422,6 +423,32 @@ def cmd_coordinator_files(args: argparse.Namespace) -> int:
     elif op == "rm":
         for path in paths:
             Path(path).unlink(missing_ok=True)
+    elif op == "put":
+        return put_files([Path(path) for path in paths], sys.stdin.read())
+    return 0
+
+
+def put_files(paths: list[Path], text: str) -> int:
+    """Write the files a worker sent on stdin, a JSON list of base64 contents, in order.
+
+    Each file appears complete or not at all, so a reader of a result marker,
+    sent last, finds the outputs it speaks of.
+    """
+    try:
+        contents = [base64.b64decode(item, validate=True) for item in json.loads(text)]
+    except (TypeError, ValueError):
+        contents = []
+    if len(contents) != len(paths):
+        print("coordinator-files: put needs the contents of every file on stdin", file=sys.stderr)
+        return 1
+    for path, content in zip(paths, contents):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        partial = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        try:
+            partial.write_bytes(content)
+            partial.replace(path)
+        finally:
+            partial.unlink(missing_ok=True)
     return 0
 
 

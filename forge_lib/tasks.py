@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import base64
 import fcntl
+import random
 import tempfile
 from contextlib import contextmanager
 
@@ -1116,18 +1118,26 @@ def remote_forge_command(args: list[str]) -> str:
         f"{remote_forge_command_prefix()}{quoted_args}"
     )
 
-def run_coordinator_cli(coordinator: str, args: list[str]) -> subprocess.CompletedProcess[str]:
+def run_coordinator_cli(
+    coordinator: str,
+    args: list[str],
+    *,
+    input_text: str | None = None,
+) -> subprocess.CompletedProcess[str]:
+    extra = {} if input_text is None else {"input_text": input_text}
     host, manifest_path = parse_coordinator(coordinator)
     resolved_args = [item.replace("{manifest}", manifest_path) for item in args]
     if host:
         return run_process_command_with_retries(
             ["ssh", *SSH_OPTS, host, remote_forge_command(resolved_args)],
             retries=SSH_TRANSIENT_RETRY_COUNT,
+            **extra,
         )
     script = str(script_path())
     local_args = [sys.executable, script, *resolved_args]
     return run_process_command(
         local_args,
+        **extra,
     )
 
 def load_coordinator_manifest(coordinator: str) -> dict[str, Any]:
@@ -1467,6 +1477,17 @@ def sync_files_to_coordinator(coordinator: str, transfers: list[tuple[Path, Path
                 shutil.copy2(local, remote)
         return
 
+    if sum(local.stat().st_size for local, _ in transfers) <= PUT_MAX_BYTES:
+        contents = [base64.b64encode(local.read_bytes()).decode("ascii") for local, _ in transfers]
+        result = run_coordinator_cli(
+            coordinator,
+            ["coordinator-files", "put", *(str(remote) for _, remote in transfers)],
+            input_text=json.dumps(contents),
+        )
+        if result.returncode != 0:
+            raise RuntimeError(result.stderr.strip() or f"failed to send files to {host}")
+        return
+
     parents = sorted({str(remote.parent) for _, remote in transfers})
     mkdir_result = run_coordinator_cli(coordinator, ["coordinator-files", "mkdir", *parents])
     if mkdir_result.returncode != 0:
@@ -1493,6 +1514,7 @@ def sync_task_result(
     claim_id: str | None,
     worker_id: str | None = None,
     coordinator_manifest_sha256: str | None = None,
+    coordinator_checkpoint: bool = True,
 ) -> None:
     local_done = task_done_path(local_manifest, local_task)
     local_fail = task_fail_path(local_manifest, local_task)
@@ -1539,15 +1561,32 @@ def sync_task_result(
     if state == "done" and checkpoint_pairs:
         # Finished (or cancelled because the run was decided): no attempt will
         # resume this task, so drop its checkpoint everywhere.
-        remove_coordinator_files(coordinator, [remote for _, remote in checkpoint_pairs])
+        if coordinator_checkpoint:
+            remove_coordinator_files(coordinator, [remote for _, remote in checkpoint_pairs])
         for local, _ in checkpoint_pairs:
             local.unlink(missing_ok=True)
-    heartbeat_on_coordinator(coordinator, str(coordinator_task["id"]), worker, claim_id)
 
 def cmd_run(args: argparse.Namespace) -> int:
     manifest = apply_profile(load_manifest(expand_path(args.manifest)), args.profile)
     task = find_task(manifest, task_id=args.task, index=args.index)
     return run_task(manifest, task, force=args.force)
+
+def run_has_work_left(manifest: dict[str, Any], *, lease_seconds: int) -> bool:
+    """Whether a task of this run waits or runs: a running one may yet come back."""
+    from .status import fast_task_states
+
+    if stop_requested(manifest):
+        return False
+    states = fast_task_states(manifest, lease_seconds=lease_seconds)
+    return any(state not in {"done", "fail"} for state in states.values())
+
+
+def idle_poll_seconds(response: Any, lease_seconds: int) -> float:
+    """How long a process without a task waits before it asks again."""
+    if not isinstance(response, dict) or "interval_s" not in response:
+        return WORK_IDLE_POLL_SECONDS
+    return max(WORK_IDLE_POLL_SECONDS, next_heartbeat_interval(response, lease_seconds) / 2)
+
 
 def cmd_claim(args: argparse.Namespace) -> int:
     manifest_path = expand_path(args.manifest)
@@ -1563,11 +1602,30 @@ def cmd_claim(args: argparse.Namespace) -> int:
         max_attempts=getattr(args, "max_attempts", 0),
         manifest_sha256=manifest_checksum_for_path(manifest_path, manifest),
     )
+    # The claim is also the process's sign of life, and tells whether an
+    # earlier attempt left a checkpoint, so the worker need not ask.
+    worker_id = str(getattr(args, "worker_id", None) or "").strip()
+    if worker_id:
+        try:
+            update_worker_process_heartbeat(
+                manifest, worker=args.worker, worker_id=worker_id,
+                process_state="running" if result else "idle",
+            )
+        except OSError as exc:
+            print(f"{worker_id}: process heartbeat failed: {exc}", file=sys.stderr)
+    if result and isinstance(result.get("task_payload"), dict):
+        result = {**result, "checkpoint": any(
+            path.is_file() for path in task_checkpoint_paths(result["task_payload"], manifest)
+        )}
     if args.json:
         if result is None:
-            worker_id = str(getattr(args, "worker_id", None) or "")
             drained = bool(worker_id) and worker_id != args.worker and worker_drained(manifest, worker_id)
-            result = {"task": None, "drained": True} if drained else {"task": None}
+            result = {"task": None, "drained": True} if drained else {
+                # What an idle worker needs to know, so that it does not ask for a whole status.
+                "task": None,
+                "work_left": run_has_work_left(manifest, lease_seconds=args.lease_seconds),
+                "interval_s": run_heartbeat_interval_seconds(manifest),
+            }
         print(json.dumps(result, sort_keys=True))
     elif result:
         print(result["task"])
@@ -1631,7 +1689,9 @@ def claim_from_coordinator(args: argparse.Namespace) -> dict[str, Any] | None:
         raise SystemExit(result.stderr.strip() or result.stdout.strip() or "coordinator claim failed")
     payload = json.loads(result.stdout)
     if not payload.get("task"):
-        return {"drained": True} if payload.get("drained") else None
+        if payload.get("drained"):
+            return {"drained": True}
+        return payload if "work_left" in payload else None
     return payload
 
 def coordinator_status_summary(coordinator: str, *, lease_seconds: int) -> dict[str, Any] | None:
@@ -1738,6 +1798,35 @@ def heartbeat_interval_seconds(lease_seconds: int) -> float:
         min(HEARTBEAT_MAX_INTERVAL_SECONDS, lease_interval),
     )
 
+def run_heartbeat_interval_seconds(manifest: dict[str, Any]) -> float:
+    """How often each process of this run should report, from how many there are."""
+    oldest = time.time() - WORKER_PROCESS_STALE_SECONDS
+    processes = 0
+    try:
+        with os.scandir(worker_process_dir(manifest)) as entries:
+            for entry in entries:
+                try:
+                    processes += entry.name.endswith(".json") and entry.stat().st_mtime >= oldest
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return min(RUN_HEARTBEAT_MAX_INTERVAL_SECONDS,
+               max(HEARTBEAT_DEFAULT_INTERVAL_SECONDS, processes / RUN_HEARTBEATS_PER_SECOND))
+
+
+def next_heartbeat_interval(response: Any, lease_seconds: int) -> float:
+    """The interval the coordinator asked for, always well inside the lease."""
+    interval = heartbeat_interval_seconds(lease_seconds)
+    try:
+        wanted = float(response["interval_s"])
+    except (KeyError, TypeError, ValueError):
+        return interval
+    if lease_seconds > 0:
+        wanted = min(wanted, lease_seconds / 3)
+    return max(interval, min(RUN_HEARTBEAT_MAX_INTERVAL_SECONDS, wanted))
+
+
 def heartbeat_loop(
     *,
     coordinator: str,
@@ -1750,13 +1839,25 @@ def heartbeat_loop(
     lease_seconds: int,
     stop: threading.Event,
     cancel: threading.Event,
+    interval: float | None = None,
 ) -> None:
     from .status import task_log_progress_data
 
+    started = time.monotonic()
+    sent_log: tuple[int, int] | None = None
+
     def sync_live_log() -> None:
         """Make active task output available to coordinator-side status views."""
+        nonlocal sent_log
+        if time.monotonic() - started < LIVE_LOG_AFTER_SECONDS:
+            return
         source = task_log_path(local_manifest, local_task)
-        if not source.exists():
+        try:
+            stat = source.stat()
+        except OSError:
+            return
+        version = (stat.st_mtime_ns, stat.st_size)
+        if version == sent_log:
             return
         _host, coordinator_manifest_path = parse_coordinator(coordinator)
         if not coordinator_manifest_path:
@@ -1764,11 +1865,15 @@ def heartbeat_loop(
         destination = Path(coordinator_manifest_path).parent / "logs" / f"{task_id}.log"
         try:
             sync_files_to_coordinator(coordinator, [(source, destination)])
+            sent_log = version
         except Exception as exc:
             print(f"{task_id}: live log sync failed: {exc}", file=sys.stderr)
 
-    interval = heartbeat_interval_seconds(lease_seconds)
-    while not stop.is_set():
+    if interval is None:
+        interval = heartbeat_interval_seconds(lease_seconds)
+    # The task's start was just reported. Processes that start together spread out.
+    delay = interval * random.uniform(0.5, 1.0)
+    while not stop.wait(delay):
         try:
             sync_live_log()
             response = heartbeat_on_coordinator(
@@ -1780,13 +1885,14 @@ def heartbeat_loop(
                 worker_id=worker_id,
                 process_state="running",
             )
+            interval = next_heartbeat_interval(response, lease_seconds)
             cancel_payload = response.get("cancel") if isinstance(response, dict) else None
             if isinstance(cancel_payload, dict):
                 write_json(task_cancel_path(local_manifest, local_task), cancel_payload)
                 cancel.set()
         except Exception as exc:
             print(f"{task_id}: heartbeat failed: {exc}", file=sys.stderr)
-        stop.wait(interval)
+        delay = interval
 
 def check_coordinator_cli(coordinator: str) -> None:
     result = run_coordinator_cli(coordinator, ["version", "--json"])
@@ -1940,9 +2046,11 @@ def cmd_work(args: argparse.Namespace) -> int:
     # Reservations are per worker PID; an exited worker's is ignored.
     cpu_waiting = False
 
-    while args.max_tasks <= 0 or completed < args.max_tasks:
+    def wait_for_host() -> bool:
+        """Report a process that waits for this host, then wait; False when the run was stopped."""
+        response = None
         try:
-            heartbeat_on_coordinator(
+            response = heartbeat_on_coordinator(
                 args.coordinator,
                 None,
                 args.worker,
@@ -1952,6 +2060,15 @@ def cmd_work(args: argparse.Namespace) -> int:
             )
         except Exception as exc:
             print(f"{worker_id}: process heartbeat failed: {exc}", file=sys.stderr)
+        stopped = (
+            bool(response["stop"]) if isinstance(response, dict) and "stop" in response
+            else stop_requested_on_coordinator(args.coordinator, lease_seconds=args.lease_seconds)
+        )
+        if not stopped:
+            time.sleep(idle_poll_seconds(response, args.lease_seconds))
+        return not stopped
+
+    while args.max_tasks <= 0 or completed < args.max_tasks:
         shortfall = memory_gate_shortfall(task_resources)
         if shortfall is not None:
             if not memory_waiting:
@@ -1961,9 +2078,8 @@ def cmd_work(args: argparse.Namespace) -> int:
                     flush=True,
                 )
                 memory_waiting = True
-            if stop_requested_on_coordinator(args.coordinator, lease_seconds=args.lease_seconds):
+            if not wait_for_host():
                 break
-            time.sleep(WORK_IDLE_POLL_SECONDS)
             continue
         if memory_waiting:
             print(f"{worker_id}: memory available; resuming claims", flush=True)
@@ -1980,9 +2096,8 @@ def cmd_work(args: argparse.Namespace) -> int:
                     flush=True,
                 )
                 cpu_waiting = True
-            if stop_requested_on_coordinator(args.coordinator, lease_seconds=args.lease_seconds):
+            if not wait_for_host():
                 break
-            time.sleep(WORK_IDLE_POLL_SECONDS)
             continue
         if cpu_waiting:
             print(f"{worker_id}: cores available; resuming claims", flush=True)
@@ -1991,19 +2106,22 @@ def cmd_work(args: argparse.Namespace) -> int:
         if claim is not None and claim.get("drained"):
             print(f"{worker_id}: drained; exiting", flush=True)
             break
-        if claim is None:
+        if claim is None or not claim.get("task"):
             cpu_gate_release()
             idle_seconds = max(0.0, float(args.idle_seconds))
             if idle_seconds <= 0.0:
                 break
-            if not coordinator_has_claimable_or_active_work(args.coordinator, lease_seconds=args.lease_seconds):
+            if not (
+                claim["work_left"] if claim is not None
+                else coordinator_has_claimable_or_active_work(args.coordinator, lease_seconds=args.lease_seconds)
+            ):
                 break
             if idle_deadline is None:
                 idle_deadline = time.monotonic() + idle_seconds
             remaining = idle_deadline - time.monotonic()
             if remaining <= 0.0:
                 break
-            time.sleep(min(WORK_IDLE_POLL_SECONDS, remaining))
+            time.sleep(min(idle_poll_seconds(claim, args.lease_seconds), remaining))
             continue
         idle_deadline = None
         task_id = str(claim["task"])
@@ -2033,23 +2151,21 @@ def cmd_work(args: argparse.Namespace) -> int:
         local_task = find_task(local_manifest, task_id=task_id, index=None)
         stop_heartbeat = threading.Event()
         cancel_task = threading.Event()
-        heartbeat = threading.Thread(
-            target=heartbeat_loop,
-            kwargs={
-                "coordinator": args.coordinator,
-                "task_id": task_id,
-                "worker": args.worker,
-                "worker_id": worker_id,
-                "claim_id": claim_id,
-                "local_manifest": local_manifest,
-                "local_task": local_task,
-                "lease_seconds": args.lease_seconds,
-                "stop": stop_heartbeat,
-                "cancel": cancel_task,
-            },
-            daemon=True,
-        )
-        heartbeat.start()
+        heartbeat_kwargs = {
+            "coordinator": args.coordinator,
+            "task_id": task_id,
+            "worker": args.worker,
+            "worker_id": worker_id,
+            "claim_id": claim_id,
+            "local_manifest": local_manifest,
+            "local_task": local_task,
+            "lease_seconds": args.lease_seconds,
+            "stop": stop_heartbeat,
+            "cancel": cancel_task,
+        }
+        heartbeat = threading.Thread(target=heartbeat_loop, kwargs=heartbeat_kwargs, daemon=True)
+        # Missing from an older coordinator: then look for one, as before.
+        coordinator_checkpoint = bool(claim.get("checkpoint", True))
         sync_failed = False
         preempted = False
         error_rc = 1
@@ -2067,6 +2183,8 @@ def cmd_work(args: argparse.Namespace) -> int:
             if isinstance(cancel_payload, dict):
                 write_json(task_cancel_path(local_manifest, local_task), cancel_payload)
                 cancel_task.set()
+            heartbeat_kwargs["interval"] = next_heartbeat_interval(response, args.lease_seconds)
+            heartbeat.start()
             synced_inputs = sync_task_inputs_from_coordinator(
                 args.coordinator,
                 coordinator_task,
@@ -2076,7 +2194,8 @@ def cmd_work(args: argparse.Namespace) -> int:
                 print(f"{task_id}: fetched {synced_inputs} task input bundle(s)", flush=True)
             checkpoint_files = fetch_task_checkpoint(
                 args.coordinator,
-                task_checkpoint_pairs(local_task, local_manifest, coordinator_task, coordinator_manifest),
+                task_checkpoint_pairs(local_task, local_manifest, coordinator_task, coordinator_manifest)
+                if coordinator_checkpoint else [],
             )
             if checkpoint_files:
                 print(f"{task_id}: resuming from checkpoint ({checkpoint_files} file(s))", flush=True)
@@ -2123,6 +2242,7 @@ def cmd_work(args: argparse.Namespace) -> int:
                     coordinator_manifest_sha256=str(
                         claim_payload.get("manifest_sha256") or ""
                     ) or None,
+                    coordinator_checkpoint=coordinator_checkpoint,
                 )
         except SystemExit as exc:
             sync_failed = True
@@ -2136,7 +2256,8 @@ def cmd_work(args: argparse.Namespace) -> int:
             print(f"{task_id}: sync failed: {exc}", file=sys.stderr)
         finally:
             stop_heartbeat.set()
-            heartbeat.join(timeout=5)
+            if heartbeat.ident is not None:  # not started when the task's start was refused
+                heartbeat.join(timeout=5)
             cleanup_task_input_dirs(local_task, coordinator=args.coordinator)
             try:
                 release_on_coordinator(
@@ -2221,7 +2342,12 @@ def cmd_heartbeat(args: argparse.Namespace) -> int:
         if process_payload is None:
             raise SystemExit("heartbeat requires --task or --worker-id with --process-state")
         if getattr(args, "json", False):
-            print(json.dumps({"task": None, "process": process_payload}, sort_keys=True))
+            print(json.dumps({
+                "task": None,
+                "process": process_payload,
+                "stop": stop_requested(manifest),
+                "interval_s": run_heartbeat_interval_seconds(manifest),
+            }, sort_keys=True))
         else:
             print(worker_id)
         return 0
@@ -2248,6 +2374,7 @@ def cmd_heartbeat(args: argparse.Namespace) -> int:
             "task": task["id"],
             "cancel": cancel_payload,
             "process": process_payload,
+            "interval_s": run_heartbeat_interval_seconds(manifest),
         }, sort_keys=True))
     else:
         print(task["id"])
