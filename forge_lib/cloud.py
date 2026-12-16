@@ -468,6 +468,61 @@ def check_tailnet(pool: Pool) -> None:
                          f"{known_name}; log in to {known_name} (sudo tailscale login) or replace the key")
 
 
+SSHD_CONFIG = Path("/etc/ssh/sshd_config")
+SSHD_DEFAULT_MAX_STARTUPS = 10
+# Cores a run has worked with under sshd's default limit.
+SSHD_DEFAULT_SAFE_CORES = 16
+
+
+def _sshd_lines(path: Path, depth: int = 0) -> list[str]:
+    lines: list[str] = []
+    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        words = raw.split()
+        if depth < 4 and len(words) > 1 and words[0].lower() == "include":
+            for pattern in words[1:]:
+                pattern = pattern if pattern.startswith("/") else f"/etc/ssh/{pattern}"
+                for included in sorted(Path("/").glob(pattern.lstrip("/"))):
+                    try:
+                        lines += _sshd_lines(included, depth + 1)
+                    except OSError:
+                        pass
+        else:
+            lines.append(raw)
+    return lines
+
+
+def sshd_max_startups(path: Path = SSHD_CONFIG) -> int | None:
+    """The first MaxStartups value sshd would use (it keeps the first), or None if unknown."""
+    try:
+        lines = _sshd_lines(path)
+    except OSError:
+        return None
+    for line in lines:
+        words = line.split()
+        if len(words) > 1 and words[0].lower() == "maxstartups":
+            try:
+                return int(words[1].split(":")[0])
+            except ValueError:
+                return None
+        if words and words[0].lower() == "match":
+            break  # global settings end here
+    return SSHD_DEFAULT_MAX_STARTUPS
+
+
+def check_ssh_capacity(cores: int, path: Path = SSHD_CONFIG) -> None:
+    """Refuse a launch whose workers this host's sshd would turn away.
+
+    Every worker connects to the coordinator; past MaxStartups unauthenticated
+    connections sshd drops new ones, and the workers go stale.
+    """
+    limit = sshd_max_startups(path)
+    if limit is None or cores <= max(limit, SSHD_DEFAULT_SAFE_CORES):
+        return
+    raise CloudError(f"sshd on this host allows {limit} connections at once (MaxStartups), too few for "
+                     f"{cores} cloud cores; add 'MaxStartups 300:30:600' to /etc/ssh/sshd_config.d/forge.conf "
+                     "and run: sudo systemctl reload ssh")
+
+
 def remember_tailnet(pool: Pool) -> None:
     """Record that instances started with the pool's key appear on this host's tailnet."""
     try:
@@ -1352,6 +1407,7 @@ def _scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None
             set_problem(run, pool.name, f"{no_quota} for the smallest {pool.family} instance")
             return 1
         check_tailnet(pool)
+        check_ssh_capacity(have + sum(types[name]["cores"] for name in plan))
         check_work(run)
         check_engines(pool, run)
         deadline = None if lifetime is None else time.time() + lifetime

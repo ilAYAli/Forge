@@ -277,6 +277,7 @@ class ScaleTests(unittest.TestCase):
             mock.patch.object(cloud, "bring_up", return_value=True),
             mock.patch.object(cloud, "check_tailnet"),
             mock.patch.object(cloud, "check_engines"),
+            mock.patch.object(cloud, "check_ssh_capacity"),
         ]
         self.mocks = [patch.start() for patch in patches]
         for patch in patches:
@@ -682,3 +683,31 @@ class TailnetTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SshCapacityTests(unittest.TestCase):
+    def config(self, root: Path, main: str, extra: str | None = None) -> Path:
+        path = root / "sshd_config"
+        path.write_text(main.replace("@DIR@", str(root / "conf.d")), encoding="utf-8")
+        (root / "conf.d").mkdir()
+        if extra is not None:
+            (root / "conf.d" / "forge.conf").write_text(extra, encoding="utf-8")
+        return path
+
+    def test_included_setting_comes_first(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.config(Path(tmp), "Include @DIR@/*.conf\nMaxStartups 20\n", "MaxStartups 300:30:600\n")
+            self.assertEqual(300, cloud.sshd_max_startups(path))
+            cloud.check_ssh_capacity(192, path)
+
+    def test_default_limit_refuses_a_large_launch_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.config(Path(tmp), "Include @DIR@/*.conf\nPort 22\nMatch User x\n  MaxStartups 500\n")
+            self.assertEqual(10, cloud.sshd_max_startups(path))
+            cloud.check_ssh_capacity(16, path)
+            with self.assertRaises(cloud.CloudError) as raised:
+                cloud.check_ssh_capacity(96, path)
+            self.assertIn("MaxStartups 300:30:600", str(raised.exception))
+
+    def test_unreadable_config_does_not_block(self) -> None:
+        cloud.check_ssh_capacity(192, Path("/nonexistent/sshd_config"))
