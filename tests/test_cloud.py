@@ -314,6 +314,20 @@ class ScaleTests(unittest.TestCase):
         self.terminate.assert_called_once_with(self.pool, [mine.id])
         self.drain.assert_called_once_with(mine, "r")
 
+    def test_lifetime_also_ends_instances_already_running(self) -> None:
+        running = self.instance("aaaa", "c7a.48xlarge", "t1")
+        clock = [1000.0]
+        with mock.patch.object(cloud, "list_instances", return_value=[running]), \
+                mock.patch.object(cloud, "free_vcpus", return_value=0), \
+                mock.patch.object(cloud, "launch") as launch, \
+                mock.patch.object(cloud.time, "time", side_effect=lambda: clock[0]), \
+                mock.patch.object(cloud.time, "sleep", side_effect=lambda s: clock.__setitem__(0, clock[0] + s)):
+            # aws:max --for 20m after aws:max: no quota left, nothing to start.
+            self.assertEqual(cloud.scale(self.pool, "r", None, log=lambda _m: None, lifetime=1200.0), 0)
+        launch.assert_not_called()
+        self.assertEqual(clock[0], 2200.0)
+        self.terminate.assert_called_once_with(self.pool, [running.id])
+
     def test_scales_down_newest_first_and_drains(self) -> None:
         current = [self.instance("aaaa", "c7a.16xlarge", "t1"), self.instance("bbbb", "c7a.4xlarge", "t2")]
         with mock.patch.object(cloud, "list_instances", return_value=current):

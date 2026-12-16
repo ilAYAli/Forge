@@ -1334,7 +1334,9 @@ def scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None]
     """Bring a run's cloud capacity in this pool to ``cores`` (None: as much as the quota allows).
 
     Instances started with a ``lifetime`` (seconds from launch) are removed
-    when it ends; this call then lasts until that is done.
+    when it ends; this call then lasts until that is done.  Instances the
+    run already has get the same deadline, so ``aws:max --for 20m`` after
+    ``aws:max`` ends them too.
     """
     try:
         return _scale(pool, run, cores, log=log, lifetime=lifetime)
@@ -1382,12 +1384,17 @@ def _scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None
             log(f"cloud: {run} {pool.name} cores={have}->{remaining}; terminated "
                 + " ".join(item.name for item in removed))
             return 0
+        deadline = None if lifetime is None else time.time() + lifetime
         if cores == have:
             if have == 0 and not requested_zero:  # aws:max without any free quota
                 log(f"cloud: {run} {pool.name}: {no_quota}")
                 set_problem(run, pool.name, no_quota)
                 return 1
-            log(f"cloud: {run} {pool.name} cores={have} unchanged")
+            log(f"cloud: {run} {pool.name} cores={have} unchanged"
+                + (f"; ending {' '.join(item.name for item in current)} at "
+                   f"{time.strftime('%H:%M', time.localtime(deadline))}" if deadline is not None and current else ""))
+            if deadline is not None and current:
+                expire(pool, run, current, deadline, log=log)
             return 0
         vcpus_per_core = max(info["vcpus"] // max(1, info["cores"]) for info in types.values())
         available = free_vcpus(pool) // vcpus_per_core
@@ -1410,7 +1417,6 @@ def _scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None
         check_ssh_capacity(have + sum(types[name]["cores"] for name in plan))
         check_work(run)
         check_engines(pool, run)
-        deadline = None if lifetime is None else time.time() + lifetime
         launched = launch(pool, plan, run, lifetime=lifetime)
         clear_problems(run, pool.name)
         log(f"cloud: {run} {pool.name} cores={have}->{have + sum(types[i.type]['cores'] for i in launched)}; "
@@ -1418,8 +1424,8 @@ def _scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None
             + (f" until {time.strftime('%H:%M', time.localtime(deadline))}" if deadline is not None else ""))
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(launched))) as executor:
         results = list(executor.map(lambda item: bring_up(pool, item, run, log=log), launched))
-    if deadline is not None and any(results):
-        expire(pool, run, launched, deadline, log=log)
+    if deadline is not None and (current or any(results)):
+        expire(pool, run, current + launched, deadline, log=log)
     return 0 if all(results) else 1
 
 
