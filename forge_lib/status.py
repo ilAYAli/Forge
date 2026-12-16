@@ -5890,6 +5890,21 @@ def print_compact_status(
         indent="  ",
     )
 
+def first_to_notify(manifest: dict[str, Any], event: str, payload: dict[str, Any]) -> bool:
+    """A run started with --wait has two waiters, the launcher and its wait
+    monitor, and both finish it: only the first sends the notification. The
+    done count in the name lets a resumed run that finishes again send its own."""
+    done = (payload.get("counts") or {}).get("done", 0)
+    marker = state_dir(manifest) / f"notified-{event}-{done}"
+    try:
+        os.close(os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    except FileExistsError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
 def _cmd_wait(args: argparse.Namespace) -> int:
     started_at = time.monotonic()
     manifest_path = expand_path(args.manifest)
@@ -5977,7 +5992,7 @@ def _cmd_wait(args: argparse.Namespace) -> int:
         except ModuleNotFoundError as exc:
             if exc.name != "forge_lib.web":
                 raise
-        if notify_command:
+        if notify_command and first_to_notify(manifest, event, payload):
             run_notify_command(notify_command, payload)
         return rc
 
