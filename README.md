@@ -798,6 +798,23 @@ events require their explicit names. This mirrors the
 `phase_done`/`done`/`fail` vocabulary for its own (unrelated) training
 pipeline stages.
 
+`scripts/forge_event_tmux.sh` sends the same ntfy notification and then types
+one line into the tmux pane of the agent that started the run, e.g.
+`[forge] run_done <run>: elo=… ci=… los=… games=…`:
+
+```yaml
+notify_command: "~/code/chess/forge/scripts/forge_event_tmux.sh"
+```
+
+- `FORGE_NOTIFY_TARGET=host:session:window.pane`, set when the run is started,
+  names the pane; `none` sends no line.
+- Without it, the line goes to the tmux pane the run was started from on the
+  coordinator, and only if that pane runs an agent (`FORGE_NOTIFY_AGENTS`,
+  default `claude codex`). A shell or editor never gets it.
+- A run started from another host through `coordinator_host` reaches the
+  coordinator over SSH, which carries neither the pane nor
+  `FORGE_NOTIFY_TARGET`; only the ntfy notification is sent for it.
+
 ## Updates
 
 `update` uses `~/.config/forge/workers.json` by default.
