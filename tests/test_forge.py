@@ -9951,6 +9951,7 @@ console.log(JSON.stringify(orderDashboardRuns([
             lines = status.run_limit_lines(summary)
             self.assertEqual(1, len(lines))
             self.assertTrue(lines[0].startswith("limited: pwa-wrk 4 of 16 (host limit 25%: SPSA on pwa-wrk, ends "), lines[0])
+            self.assertTrue(lines[0].endswith("; a task needs 2 threads)"), lines[0])
 
     def test_worker_set_never_writes_workers_json(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -16343,6 +16344,17 @@ console.log(JSON.stringify(orderDashboardRuns([
             self.assertEqual("starved", states["worker-a#1"])
             self.assertEqual("running", states["worker-a#2"])
             self.assertEqual("stale", states["worker-a#3"])
+
+            forge.write_json(process_dir / "idle.json", {
+                "worker": "worker-a", "worker_id": "worker-a#1", "state": "idle",
+                "state_since_epoch": 70.0, "heartbeat_epoch": 99.0,
+                "wait": {"kind": "cores", "foreign": 19.5, "reserved": 0, "needed": 2, "capacity": 12},
+            })
+            with mock.patch("forge_lib.status.epoch", return_value=100.0):
+                row = next(row for row in forge.worker_process_status_rows(manifest, pending=10)
+                           if row["worker_id"] == "worker-a#1")
+            self.assertEqual("waiting for cores", row["state"])
+            self.assertEqual("timed task needs 2 free core(s) of 12; other load 19.5, forge 0", row["detail"])
 
     def test_sprt_headline_pools_completed_shards_even_without_completed_progress(self) -> None:
         template = forge.load_template(ROOT / "templates" / "sprt.template.json")

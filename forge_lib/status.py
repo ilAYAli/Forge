@@ -3218,6 +3218,22 @@ def status_worker_id(manifest: dict[str, Any], task: dict[str, Any], state: str)
             return str(worker_id)
     return status_worker(manifest, task, state)
 
+def process_wait_text(wait: dict[str, Any]) -> str:
+    """Why an idle worker process does not claim: what the host has and what a task needs."""
+    def number(key: str) -> float:
+        return parse_float(wait.get(key)) or 0.0
+
+    if wait.get("kind") == "cores":
+        # Timed games need whole free cores; load from other programs (training) counts.
+        return (
+            f"timed task needs {number('needed'):g} free core(s) of {number('capacity'):g}; "
+            f"other load {number('foreign'):.1f}, forge {number('reserved'):g}"
+        )
+    if wait.get("kind") == "memory":
+        return f"task needs {number('required_mb'):g} MiB, {number('available_mb'):g} MiB free"
+    return str(wait.get("kind") or "")
+
+
 def worker_process_status_rows(
     manifest: dict[str, Any],
     *,
@@ -3244,19 +3260,26 @@ def worker_process_status_rows(
         state_age = max(0.0, current_epoch - state_since_epoch) if state_since_epoch else 0.0
         if state == "stopped":
             continue
+        wait = payload.get("wait") if state == "idle" and isinstance(payload.get("wait"), dict) else None
         if heartbeat_epoch and heartbeat_age > stale_seconds:
             display_state = "stale"
+        elif wait is not None and pending > 0:
+            display_state = f"waiting for {wait.get('kind') or 'host'}"
         elif state == "idle" and pending > 0 and state_age >= starved_seconds:
             display_state = "starved"
         else:
             display_state = state
-        rows.append({
+        row = {
             "worker": str(payload.get("worker") or worker_group_name(worker_id)),
             "worker_id": worker_id,
             "state": display_state,
             "state_age_s": round(state_age, 1),
             "heartbeat_age_s": round(heartbeat_age, 1),
-        })
+        }
+        if wait is not None and display_state != "stale":
+            row["wait"] = wait
+            row["detail"] = process_wait_text(wait)
+        rows.append(row)
     rows.sort(key=lambda row: worker_id_sort_key(str(row["worker_id"])))
     return rows
 
@@ -5750,7 +5773,7 @@ def run_limit_lines(summary: dict[str, Any]) -> list[str]:
     lines = []
     for host, hold in sorted(holds.items()):
         record = by_host.get(host, {})
-        slots = int(record.get("slots") or 0) if record else 0
+        slots = configured_worker_slots(record) if record else 0
         capacity = record.get("capacity") if isinstance(record.get("capacity"), dict) else {}
         hardware = capacity.get("hardware") or read_cached_hardware(host, max_age=None)
         full = None
@@ -5766,8 +5789,22 @@ def run_limit_lines(summary: dict[str, Any]) -> list[str]:
             detail += f": {hold['reason']}"
         if hold.get("until_epoch") is not None:
             detail += f", ends {time.strftime('%H:%M', time.localtime(float(hold['until_epoch'])))}"
+        per_task = task_thread_cost(hardware, task)
+        if per_task:
+            detail += f"; a task needs {per_task} threads"
         lines.append(f"limited: {host} {slots}" + (f" of {full}" if full is not None else "") + f" ({detail})")
     return lines + cloud_lines
+
+def task_thread_cost(hardware: dict[str, Any] | None, task: dict[str, Any] | None) -> int | None:
+    """Hardware threads one task takes on this host: a timed engine thread needs a whole core."""
+    if not hardware or not isinstance(task, dict):
+        return None
+    engine_threads = max(1, parse_int(task.get("threads")) or 1)
+    if task.get("timing") != "timed":
+        return engine_threads
+    threads = max(1, parse_int(hardware.get("threads")) or 1)
+    cores = max(1, parse_int(hardware.get("cores")) or threads)
+    return engine_threads * max(1, threads // cores)
 
 def print_status_details(
     summary: dict[str, Any],
@@ -5839,7 +5876,8 @@ def print_status_details(
                 worker_id = str(process.get("worker_id") or "unknown")
                 state_name = str(process.get("state") or "unknown")
                 age = compact_duration(float(process.get("state_age_s") or 0))
-                print(f"{indent}  {worker_id} [{state_name}] {age}")
+                detail = str(process.get("detail") or "")
+                print(f"{indent}  {worker_id} [{state_name}] {age}" + (f" \u2014 {detail}" if detail else ""))
     unassigned_rows = summary.get("unassigned_workers")
     if isinstance(unassigned_rows, list) and unassigned_rows:
         slots = sum(configured_worker_slots(worker) for worker in unassigned_rows)

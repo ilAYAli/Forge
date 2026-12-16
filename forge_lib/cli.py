@@ -238,6 +238,13 @@ def add_worker_set_options(parser: argparse.ArgumentParser) -> None:
         help="Kept for old callers: every reason now owns its own limit, so another reason's limit is "
         "neither replaced nor cleared. Requires --reason.",
     )
+    parser.add_argument(
+        "--soft",
+        action="store_true",
+        help="Without a run: a default limit (a training pausing its own host). While the host has any other "
+        "limit that is not soft, this one steps aside, so host:8 --reason R lets Forge use 8 threads; it applies "
+        "again when that limit ends. Requires --reason.",
+    )
     # Host the command was typed on; forwarded to the coordinator so a host
     # limit records who set it (not the coordinator itself).
     parser.add_argument("--by", help=argparse.SUPPRESS)
@@ -693,6 +700,7 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("idle", "running", "stopped"),
         help="Worker process lifecycle state.",
     )
+    heartbeat.add_argument("--wait-json", help="With --process-state idle: why the process waits (JSON object).")
     heartbeat.add_argument("--claim-id", help="Expected claim id.")
     heartbeat.add_argument("--progress-json", help="Optional JSON progress object to store with the heartbeat.")
     heartbeat.add_argument("--running", action="store_true", help="Mark the task as running on the coordinator.")

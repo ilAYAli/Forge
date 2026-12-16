@@ -3531,6 +3531,8 @@ def worker_control_command_args(action: str, args: argparse.Namespace) -> list[s
             command.extend(["--for", str(args.duration)])
         if action == "set" and bool(getattr(args, "own", False)):
             command.append("--own")
+        if action == "set" and bool(getattr(args, "soft", False)):
+            command.append("--soft")
         if action == "set":
             command.extend(["--by", str(getattr(args, "by", None) or socket.gethostname())])
         if bool(getattr(args, "wait", False)):
@@ -4096,7 +4098,11 @@ def apply_hold_to_active_run(host: str, *, force: bool, lease_seconds: int, labe
     ]
     if force:
         command.append("--force")
-    return subprocess.run(command, stdin=subprocess.DEVNULL, check=False).returncode
+    returncode = subprocess.run(command, stdin=subprocess.DEVNULL, check=False).returncode
+    if returncode != 0:
+        # The limit itself is stored; only joining the run failed (often setup on the host).
+        print(f"{label}: the limit is set; {host} could not join {run_name} (reason above)", flush=True)
+    return returncode
 
 def forward_to_coordinator(command: list[str]) -> int | None:
     coordinator_runs = configured_coordinator_runs()
@@ -4191,14 +4197,19 @@ def set_host_limit(args: argparse.Namespace) -> int:
     Stored as a hold on the coordinator; ``host:max`` (100%) clears it.
     """
     from .catch_up import start_due
-    from .holds import active_holds, clear_hold, describe_hold, expire_holds, owner_for, parse_duration, set_hold
+    from .holds import (
+        active_holds, clear_hold, describe_hold, expire_holds, limit_is_pause, owner_for, parse_duration, set_hold,
+    )
 
     host, _, utilization = parse_inline_worker_spec(str(args.worker))
     if utilization is None:
         raise SystemExit(f"{args.worker}: worker set requires a utilization (N%, a thread count, or max)")
     reason = getattr(args, "reason", None)
+    soft = bool(getattr(args, "soft", False))
     if bool(getattr(args, "own", False)) and not reason:
         raise SystemExit("worker set --own needs --reason")
+    if soft and not reason:
+        raise SystemExit("worker set --soft needs --reason")
     expire_holds()
     if utilization == DEFAULT_UTILIZATION:
         # --reason R releases only R's hold; plain max releases all but runs'
@@ -4216,12 +4227,19 @@ def set_host_limit(args: argparse.Namespace) -> int:
         return apply_hold_to_active_run(host, force=False, lease_seconds=args.lease_seconds,
                                         label="worker set", add_missing=True)
     seconds = parse_duration(args.duration) if getattr(args, "duration", None) else None
+    before = active_holds().get(host)
     hold = set_hold(host, utilization, reason=reason, seconds=seconds,
-                    by=getattr(args, "by", None))
+                    by=getattr(args, "by", None), soft=soft)
+    after = active_holds().get(host)
     print(f"worker set: {describe_hold(host, hold)}", flush=True)
+    if after is not None and after.get("owner") != hold["owner"]:
+        print(f"worker set: {describe_hold(host, after)} applies", flush=True)
     start_due()
+    # A limit that sets a soft pause aside raises the host: give it back to the run.
+    raised = before is not None and limit_is_pause(before.get("limit")) and (
+        after is None or not limit_is_pause(after.get("limit")))
     return apply_hold_to_active_run(host, force=bool(getattr(args, "force", False)), lease_seconds=args.lease_seconds,
-                                    label="worker set", add_missing=False)
+                                    label="worker set", add_missing=raised)
 
 def cmd_worker_set(args: argparse.Namespace) -> int:
     entries = [entry.strip() for entry in str(args.worker).split(",")]

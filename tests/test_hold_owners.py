@@ -142,5 +142,40 @@ class HoldOwnerTests(unittest.TestCase):
         self.assertIn("[run:speed-1]", text)
 
 
+    def test_soft_hold_steps_aside_for_another_limit(self) -> None:
+        holds.set_hold("pwa-hak", "0", reason="nnue enyo-1 training", seconds=None, soft=True)
+        self.assertEqual(holds.host_hold_limit("pwa-hak"), "0")
+        out = self.worker_set("pwa-hak:8", "spsa")
+        self.assertEqual(holds.host_hold_limit("pwa-hak"), "8")
+        self.assertEqual(self.owners("pwa-hak"), {"nnue enyo-1 training", "spsa"})
+        text = "\n".join(holds.describe_holds(holds.active_owned_holds()))
+        self.assertIn("set aside", text)
+        self.worker_set("pwa-hak:max", "spsa")
+        self.assertEqual(holds.host_hold_limit("pwa-hak"), "0")
+        self.assertIn("worker set: pwa-hak max 8 (spsa)", out)
+
+    def test_soft_hold_gives_the_host_back_to_the_run(self) -> None:
+        holds.set_hold("pwa-hak", "0", reason="training", seconds=None, soft=True)
+        self.worker_set("pwa-hak:8", "spsa")
+        self.assertTrue(workers.apply_hold_to_active_run.call_args.kwargs["add_missing"])
+
+    def test_run_hold_does_not_set_a_soft_hold_aside(self) -> None:
+        holds.set_hold("pwa-hak", "50%", reason="training", seconds=None, soft=True)
+        holds.set_hold("pwa-hak", "75%", reason="speed", seconds=600, owner="run:speed-1")
+        self.assertEqual(holds.host_hold_limit("pwa-hak"), "50%")
+
+    def test_soft_needs_a_reason(self) -> None:
+        args = argparse.Namespace(worker="pwa-hak:0", reason=None, duration=None, own=False, soft=True, by="t",
+                                  force=False, lease_seconds=60)
+        with self.assertRaises(SystemExit):
+            workers.set_host_limit(args)
+
+    def test_soft_is_forwarded_to_the_coordinator(self) -> None:
+        from forge_lib.cli import build_parser
+
+        args = build_parser().parse_args(["worker", "set", "pwa-hak:0", "--reason", "r", "--soft"])
+        self.assertIn("--soft", workers.worker_control_command_args("set", args))
+
+
 if __name__ == "__main__":
     unittest.main()

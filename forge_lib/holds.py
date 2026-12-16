@@ -13,6 +13,11 @@ A host can have several holds at once, one per owner: the reason given
 limit applies, and each owner sets and releases only its own hold, so a run
 releasing its hold never puts back a host that lichess paused meanwhile.
 Run holds always have a lease, renewed while the run lives.
+
+A soft hold (``--soft``, used by a training that pauses its own host) is a
+default: while the host has any other hold that is neither soft nor a run's,
+the soft hold steps aside, so ``forge worker set pwa-hak:8`` lets Forge use 8
+threads beside the training.  It applies again once that hold ends.
 """
 
 from __future__ import annotations
@@ -118,8 +123,17 @@ def _host_threads(host: str) -> int | None:
         return None
 
 
+def set_aside_owners(owned: dict[str, dict[str, Any]]) -> set[str]:
+    """Owners of soft holds that step aside for a person's or a reason's hold on the same host."""
+    if not any(not hold.get("soft") and not is_run_owner(owner) for owner, hold in owned.items()):
+        return set()
+    return {owner for owner, hold in owned.items() if hold.get("soft")}
+
+
 def lowest_hold(host: str, owned: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
-    """The hold that limits ``host`` most, with its ``owner`` added."""
+    """The hold that limits ``host`` most, with its ``owner`` added; soft holds set aside do not count."""
+    aside = set_aside_owners(owned)
+    owned = {owner: hold for owner, hold in owned.items() if owner not in aside}
     if not owned:
         return None
     threads = _host_threads(host) if len(owned) > 1 else None
@@ -213,7 +227,7 @@ def skip_paused_workers(
 @_serialized
 def set_hold(
     host: str, limit: str, *, reason: str | None, seconds: float | None, by: str | None = None,
-    owner: str | None = None,
+    owner: str | None = None, soft: bool = False,
 ) -> dict[str, Any]:
     """Add or replace ``owner``'s hold on ``host``; other owners' holds stay."""
     owner = owner or owner_for(reason)
@@ -228,6 +242,8 @@ def set_hold(
     }
     if seconds is not None:
         hold["until_epoch"] = now + seconds
+    if soft:
+        hold["soft"] = True
     holds = _read()
     holds.setdefault(host, {})[owner] = hold
     _write(holds)
@@ -307,6 +323,8 @@ def describe_hold(host: str, hold: dict[str, Any], now: float | None = None) -> 
     owner = str(hold.get("owner") or "")
     if owner and owner not in {str(hold.get("reason") or ""), MANUAL_OWNER}:
         text += f" [{owner}]"
+    if hold.get("soft"):
+        text += " soft"
     since = hold.get("since_epoch")
     if since is not None:
         text += f" since {time.strftime('%H:%M', time.localtime(float(since)))}"
@@ -345,7 +363,9 @@ def describe_holds(
         if "limit" in value:
             entries.append((host, value))
         else:
-            entries.extend((host, {**hold, "owner": owner}) for owner, hold in sorted(value.items()))
+            aside = set_aside_owners(value)
+            entries.extend((host, {**hold, "owner": owner, "set_aside": owner in aside})
+                           for owner, hold in sorted(value.items()))
     groups: dict[tuple[Any, ...], list[str]] = {}
     for host, hold in entries:
         since = hold.get("since_epoch")
@@ -354,13 +374,17 @@ def describe_holds(
         reason = str(hold.get("reason") or "")
         if owner and owner not in {reason, MANUAL_OWNER}:
             reason = f"{reason} [{owner}]" if reason else owner
+        if hold.get("set_aside"):
+            reason = f"{reason}, set aside for the host's other limit" if reason else "set aside for the host's other limit"
+        elif hold.get("soft"):
+            reason = f"{reason}, soft" if reason else "soft"
         key = (
             str(hold.get("limit")),
             reason,
             str(hold.get("by") or ""),
             None if since is None else time.strftime("%H:%M", time.localtime(float(since))),
             None if until is None else max(0, int((float(until) - now) // 60)),
-            (then or {}).get(host, "") if limit_is_pause(hold.get("limit")) else "",
+            (then or {}).get(host, "") if limit_is_pause(hold.get("limit")) and not hold.get("set_aside") else "",
         )
         groups.setdefault(key, []).append(host)
     lines = []

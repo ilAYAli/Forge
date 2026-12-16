@@ -2191,7 +2191,8 @@ _HTML = r"""<!DOCTYPE html>
       return (processes || []).map(process => {
         const state = String(process.state || 'unknown');
         const age = fmtAge(Number(process.state_age_s || 0));
-        return `<div class="group-row" onclick="selectElementText(this)">${esc(process.worker_id || process.worker || '?')} [${esc(state)}] ${esc(age)}</div>`;
+        const detail = process.detail ? ` \u2014 ${esc(process.detail)}` : '';
+        return `<div class="group-row" onclick="selectElementText(this)">${esc(process.worker_id || process.worker || '?')} [${esc(state)}] ${esc(age)}${detail}</div>`;
       }).join('');
     }
 

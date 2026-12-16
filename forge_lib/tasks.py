@@ -161,6 +161,7 @@ def update_worker_process_heartbeat(
     worker: str,
     worker_id: str,
     process_state: str,
+    wait: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     path = worker_process_path(manifest, worker_id)
     previous = read_state_json(path)
@@ -177,6 +178,9 @@ def update_worker_process_heartbeat(
         "heartbeat_at": timestamp,
         "heartbeat_epoch": timestamp_epoch,
     }
+    if wait:
+        # Why an idle process does not claim (the host's CPU or memory gate).
+        payload["wait"] = wait
     worker_process_dir(manifest).mkdir(parents=True, exist_ok=True)
     write_json(path, payload)
     return payload
@@ -1758,6 +1762,7 @@ def heartbeat_on_coordinator(
     running: bool = False,
     worker_id: str | None = None,
     process_state: str | None = None,
+    wait: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     command = ["heartbeat", "--manifest", "{manifest}", "--worker", worker, "--json"]
     if task_id:
@@ -1768,6 +1773,8 @@ def heartbeat_on_coordinator(
         command.extend(["--worker-id", worker_id])
     if process_state:
         command.extend(["--process-state", process_state])
+    if wait:
+        command.extend(["--wait-json", json.dumps(wait, separators=(",", ":"), sort_keys=True)])
     if running:
         command.append("--running")
     if progress_data:
@@ -2046,7 +2053,7 @@ def cmd_work(args: argparse.Namespace) -> int:
     # Reservations are per worker PID; an exited worker's is ignored.
     cpu_waiting = False
 
-    def wait_for_host() -> bool:
+    def wait_for_host(wait: dict[str, Any]) -> bool:
         """Report a process that waits for this host, then wait; False when the run was stopped."""
         response = None
         try:
@@ -2057,6 +2064,7 @@ def cmd_work(args: argparse.Namespace) -> int:
                 None,
                 worker_id=worker_id,
                 process_state="idle",
+                wait=wait,
             )
         except Exception as exc:
             print(f"{worker_id}: process heartbeat failed: {exc}", file=sys.stderr)
@@ -2078,7 +2086,7 @@ def cmd_work(args: argparse.Namespace) -> int:
                     flush=True,
                 )
                 memory_waiting = True
-            if not wait_for_host():
+            if not wait_for_host({"kind": "memory", "available_mb": shortfall[0], "required_mb": shortfall[1]}):
                 break
             continue
         if memory_waiting:
@@ -2096,7 +2104,7 @@ def cmd_work(args: argparse.Namespace) -> int:
                     flush=True,
                 )
                 cpu_waiting = True
-            if not wait_for_host():
+            if not wait_for_host({"kind": "cores", **{key: busy[key] for key in ("foreign", "reserved", "needed", "capacity")}}):
                 break
             continue
         if cpu_waiting:
@@ -2331,12 +2339,21 @@ def cmd_heartbeat(args: argparse.Namespace) -> int:
     worker_id = str(getattr(args, "worker_id", "") or "").strip()
     process_state = str(getattr(args, "process_state", "") or "").strip()
     process_payload = None
+    wait = None
+    if getattr(args, "wait_json", None):
+        try:
+            wait = json.loads(args.wait_json)
+        except json.JSONDecodeError as exc:
+            raise SystemExit(f"--wait-json is not valid JSON: {exc}") from exc
+        if not isinstance(wait, dict):
+            raise SystemExit("--wait-json must be a JSON object")
     if worker_id and process_state:
         process_payload = update_worker_process_heartbeat(
             manifest,
             worker=args.worker,
             worker_id=worker_id,
             process_state=process_state,
+            wait=wait,
         )
     if not args.task:
         if process_payload is None:
