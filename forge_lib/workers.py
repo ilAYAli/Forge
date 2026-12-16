@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import socket
 import fcntl
 
 from collections.abc import Callable
@@ -3223,6 +3224,38 @@ def run_control_command_args(name: str, args: argparse.Namespace) -> list[str]:
     command.extend(["--lease-seconds", str(args.lease_seconds)])
     return command
 
+NOTIFY_AGENTS = ("claude", "codex")
+
+
+def notify_target() -> str | None:
+    """Where the completion line of a run started here goes, as
+    host:session:window.pane: FORGE_NOTIFY_TARGET, else this tmux pane when
+    it runs an agent. The run itself starts on the coordinator over ssh,
+    which keeps neither variable, so the launcher resolves it."""
+    target = os.environ.get("FORGE_NOTIFY_TARGET")
+    if target:
+        return target
+    pane = os.environ.get("TMUX_PANE")
+    if not pane:
+        return None
+    try:
+        shown = subprocess.run(
+            ["tmux", "display", "-p", "-t", pane, "#{pane_current_command} #S:#I.#P"],
+            text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5, check=False,
+        ).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if len(shown) != 2 or shown[0] not in NOTIFY_AGENTS:
+        return None
+    return f"{socket.gethostname().split('.')[0]}:{shown[1]}"
+
+
+def forwarded_env() -> str:
+    """Variables a coordinator command keeps from the launcher."""
+    pairs = {"HOOK_EVENTS": os.environ.get("HOOK_EVENTS"), "FORGE_NOTIFY_TARGET": notify_target()}
+    return "".join(f"{name}={shlex.quote(value)} " for name, value in pairs.items() if value)
+
+
 def interruptible_coordinator_command(
     host: str,
     runs_path: str,
@@ -3234,12 +3267,7 @@ def interruptible_coordinator_command(
         "signal.signal(signal.SIGINT, signal.SIG_DFL); "
         "os.execvp(sys.argv[1], sys.argv[1:])"
     )
-    hook_events = os.environ.get("HOOK_EVENTS")
-    hook_events_env = (
-        f"HOOK_EVENTS={shlex.quote(hook_events)} "
-        if hook_events
-        else ""
-    )
+    hook_events_env = forwarded_env()
     child = (
         f"exec env {shlex.quote(COORDINATOR_RUNS_ENV)}= "
         f"{shlex.quote(RUNS_DIR_ENV)}={shlex.quote(runs_path)} "
@@ -3424,12 +3452,7 @@ def start_on_coordinator(args: argparse.Namespace, coordinator_runs: str) -> int
 def run_coordinator_command(coordinator_runs: str, command: list[str]) -> subprocess.CompletedProcess[str]:
     host, runs_path = parse_coordinator(coordinator_runs)
     if host:
-        hook_events = os.environ.get("HOOK_EVENTS")
-        hook_events_env = (
-            f"HOOK_EVENTS={shlex.quote(hook_events)} "
-            if hook_events
-            else ""
-        )
+        hook_events_env = forwarded_env()
         remote = (
             "command -v forge >/dev/null 2>&1 || "
             "{ echo 'forge not found in PATH on coordinator' >&2; exit 127; }; "
