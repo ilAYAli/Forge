@@ -933,7 +933,7 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     update.add_argument("--remote", default="origin", help="Git remote to pull from.")
-    update.add_argument("--branch", default="main", help="Branch to update.")
+    update.add_argument("--branch", help="Branch to update; defaults to the coordinator's current branch.")
     update.add_argument("--require-clean", action=argparse.BooleanOptionalAction, default=False, help="Require clean worktrees before updating.")
     update.add_argument("--timeout-seconds", type=float, default=300.0, help="Timeout per worker update.")
     update.add_argument("--include-paused", action="store_true", help=INCLUDE_PAUSED_HELP)

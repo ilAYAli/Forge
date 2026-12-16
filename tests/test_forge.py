@@ -15921,6 +15921,54 @@ console.log(JSON.stringify(orderDashboardRuns([
         self.assertNotIn("pwa-rce uses", stderr.getvalue())
         self.assertNotIn("pwa-llm uses", stderr.getvalue())
 
+    def test_update_script_never_discards_uncommitted_edits(self) -> None:
+        script = forge.worker_update_script(commit="abc", remote="origin", branch="main", require_clean=False)
+        reset = script.index("reset --hard")
+        self.assertLess(script.index('rev-parse HEAD)" != abc ]'), reset)
+        self.assertLess(script.index("stash push"), reset)
+
+    def test_update_reports_stashed_edits_and_defaults_to_coordinator_branch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workers = Path(tmp) / "workers.json"
+            workers.write_text(json.dumps({
+                "schema": "forge.workers.v1",
+                "workers": [{"host": "pwa-rce", "profile": "linux"}],
+            }), encoding="utf-8")
+            seen = []
+
+            def fake_shell(worker, command, timeout):
+                seen.append(command)
+                stdout = "stashed=/home/x/forge: forge update 20261216-1200\nforge abc dev\ncoordinator=pwa-llm\n"
+                return subprocess.CompletedProcess(args=["sh"], returncode=0, stdout=stdout, stderr="")
+
+            def fake_git(repo, *args):
+                return "dev" if "--abbrev-ref" in args else "abc"
+
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with (
+                mock.patch("forge_lib.workers.run_worker_shell", side_effect=fake_shell),
+                mock.patch("forge_lib.workers.git_output", side_effect=fake_git),
+                mock.patch("forge_lib.workers.default_coordinator_host", return_value="pwa-llm"),
+                contextlib.redirect_stdout(stdout),
+                contextlib.redirect_stderr(stderr),
+            ):
+                rc = forge.cmd_update(argparse.Namespace(
+                    workers=str(workers), all=False, remote="origin", branch=None,
+                    require_clean=False, timeout_seconds=30.0,
+                ))
+
+        self.assertEqual(0, rc)
+        self.assertIn("checkout -B dev abc", seen[0])
+        self.assertIn("pwa-rce: OK forge abc dev", stdout.getvalue())
+        self.assertIn("pwa-rce: uncommitted changes were stashed (/home/x/forge: forge update 20261216-1200)", stderr.getvalue())
+
+    def test_update_explains_a_refused_github_token(self) -> None:
+        refused = ("remote: Invalid username or token.\n"
+                   "fatal: Authentication failed for 'https://github.com/o/forge.git/'\n")
+        self.assertTrue(forge.update_token_refused(refused))
+        self.assertFalse(forge.update_token_refused("fatal: unable to access 'https://github.com/': Could not resolve host"))
+        self.assertFalse(forge.update_token_refused("pwa-rce: git worktree is not clean"))
+
     def test_remote_forge_command_uses_path(self) -> None:
         command = forge.remote_forge_command(["status", "run name"])
 

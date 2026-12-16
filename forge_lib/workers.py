@@ -273,6 +273,9 @@ def load_workers_arg(
     )
     return workers_from_payload(payload, label=value or str(default_workers_path()))
 
+UPDATE_STASHED_PREFIX = "stashed="
+
+
 def worker_update_script(*, commit: str, remote: str, branch: str, require_clean: bool) -> str:
     clean_check = (
         "if [ -n \"$(git -C \"$repo\" status --porcelain)\" ]; then "
@@ -290,9 +293,19 @@ def worker_update_script(*, commit: str, remote: str, branch: str, require_clean
         "PY\n"
         "); "
         f"{clean_check}"
+        # A checkout already at the target is left alone: on a host that is
+        # both coordinator and worker this is the coordinator's own checkout.
+        f"if [ \"$(git -C \"$repo\" rev-parse HEAD)\" != {shlex.quote(commit)} ]; then "
+        # Uncommitted edits are stashed, never thrown away by the reset.
+        "if ! git -C \"$repo\" diff --quiet HEAD; then "
+        "msg=\"forge update $(date +%Y%m%d-%H%M%S)\"; "
+        "git -C \"$repo\" stash push -m \"$msg\" >/dev/null; "
+        f"echo \"{UPDATE_STASHED_PREFIX}$repo: $msg\"; "
+        "fi; "
         f"git -C \"$repo\" fetch {shlex.quote(remote)} {shlex.quote(branch)}; "
         f"git -C \"$repo\" checkout -B {shlex.quote(branch)} {shlex.quote(commit)}; "
         f"git -C \"$repo\" reset --hard {shlex.quote(commit)}; "
+        "fi; "
         f"test \"$(git -C \"$repo\" rev-parse HEAD)\" = {shlex.quote(commit)}; "
         "mkdir -p \"$HOME/.local/bin\"; "
         "ln -sf \"$repo/forge.py\" \"$HOME/.local/bin/forge\"; "
@@ -318,9 +331,14 @@ def update_coordinator_mismatch(worker: dict[str, Any], reported: str) -> str | 
         return None
     return named
 
+def coordinator_update_branch() -> str:
+    """The coordinator's current branch, so a plain update never moves it to another one."""
+    branch = git_output(script_repo(), "rev-parse", "--abbrev-ref", "HEAD")
+    return "main" if branch == "HEAD" else branch
+
 def cmd_update(args: argparse.Namespace) -> int:
     remote = str(args.remote)
-    branch = str(args.branch or "main")
+    branch = str(args.branch or coordinator_update_branch())
     timeout = max(0.0, float(args.timeout_seconds))
     from .holds import skip_paused_workers
 
@@ -363,6 +381,10 @@ def cmd_update(args: argparse.Namespace) -> int:
         result = run_worker_shell(worker, update_command, timeout=timeout)
         if result.returncode == 0:
             lines = result.stdout.strip().splitlines()
+            for line in [line for line in lines if line.startswith(UPDATE_STASHED_PREFIX)]:
+                lines.remove(line)
+                saved = line[len(UPDATE_STASHED_PREFIX):]
+                print(f"  {label}: uncommitted changes were stashed ({saved}); see git stash list", file=sys.stderr)
             reported = None
             if lines and lines[-1].startswith("coordinator="):
                 reported = lines.pop()[len("coordinator="):].strip()
@@ -377,7 +399,16 @@ def cmd_update(args: argparse.Namespace) -> int:
         print(f"{label}: FAILED rc={result.returncode}", file=sys.stderr)
         if detail:
             print(f"  {detail[-1]}", file=sys.stderr)
+        if update_token_refused(result.stderr):
+            print(f"  GitHub refused {label}'s read-only token; it may have expired or been revoked. "
+                  "Replace ~/.config/git/github-readonly-credentials on the worker.", file=sys.stderr)
     return 1 if failed else 0
+
+def update_token_refused(stderr: str) -> bool:
+    text = stderr.lower()
+    return "github.com" in text and any(
+        sign in text for sign in ("authentication failed", "error: 403", "returned error: 401", "invalid username or token")
+    )
 
 def parse_worker_spec(value: str) -> tuple[str, str]:
     if "=" in value:

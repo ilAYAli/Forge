@@ -813,6 +813,12 @@ forge update --all
 With `--all`, the coordinator fast-forwards first, then workers are matched to
 the new coordinator commit.
 
+Workers follow the coordinator's current branch unless you pass `--branch`.
+A host already at the target commit is left untouched, so a host that is both
+coordinator and worker keeps its uncommitted edits. A worker that needs to move
+stashes its uncommitted edits first; `forge update` names each such host, and
+`git stash list` on it shows them.
+
 ## Advanced Commands
 
 Lower-level commands remain available for diagnostics and automation:
