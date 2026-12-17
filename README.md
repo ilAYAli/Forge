@@ -230,6 +230,11 @@ GPU host named. It takes that host's GPU and `--threads` CPU threads (default
 once and keeps its checkpoints: work since the last saved checkpoint is done
 again on resume. A plain `stop` waits for the training to finish.
 
+`--workers` must name exactly that one host. The training then stays there:
+a resume or a retry never moves it to another host, where its checkpoints
+are not (`state/pins/` in the run folder records the host; remove that
+file to move a training on purpose).
+
 The run only trains. Run `./nnue train` afterwards for the gates, SPRT and
 result commit: it finds the training complete and goes straight on.
 

@@ -1535,12 +1535,35 @@ def auto_selfplay_shards(
     )
 
 
+def require_one_host(template_name: str, workers: str | None) -> None:
+    """A run whose state stays on one host (a GPU training's checkpoints) must name that host."""
+    entries = [entry.strip() for entry in str(workers or "").split(",") if entry.strip()]
+    if len(entries) == 1 and (entries[0].endswith(".json") or expand_path(entries[0]).is_file()):
+        # A workers file must hold exactly one host too.
+        try:
+            payload = read_json(expand_path(entries[0]))
+            entries = [str(item) for item in payload.get("workers") or []] if isinstance(payload, dict) else []
+        except (OSError, ValueError, SystemExit):
+            entries = []
+    if len(entries) != 1:
+        raise SystemExit(
+            f"{template_name}: name the one GPU host it runs on, for example --workers pwa-hak; "
+            "its checkpoints stay in that host's checkout"
+        )
+
+
 def cmd_template_run(args: argparse.Namespace) -> int:
     run_options, template_args = parse_run_options(list(args.template_args))
     config = load_config()
     path = template_path(args.template)
     template = load_template(path)
     template_name = template_display_name(path, template)
+    if (
+        template.get("one_host") is True
+        and not run_options.resume
+        and not any(arg in {"-h", "--help"} for arg in template_args)
+    ):
+        require_one_host(template_name, run_options.workers)
     if template_name == "to-bullet":
         public_template = template
         if any(arg in {"-h", "--help"} for arg in template_args):

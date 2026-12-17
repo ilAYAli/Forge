@@ -14,7 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from forge_lib import status, templates, workers  # noqa: E402
+from forge_lib import status, tasks, templates, workers  # noqa: E402
 from forge_lib.capacity import manifest_task_resources  # noqa: E402
 from forge_lib.status import status_summary  # noqa: E402
 
@@ -71,6 +71,60 @@ class TemplateTests(unittest.TestCase):
         manifest = expand(["--training", "r", "--threads", "8", "--nnue-repo", "~/nnue"])
         self.assertEqual(8, manifest_task_resources(manifest)["threads"])
         self.assertEqual("~/nnue", manifest["work_dir"])
+
+
+class OneHostTests(unittest.TestCase):
+    def test_a_run_must_name_exactly_one_host(self) -> None:
+        for workers_arg in (None, "pwa-hak,pwa-llm", "  "):
+            with self.assertRaises(SystemExit) as raised:
+                templates.require_one_host("train-gpu", workers_arg)
+            self.assertIn("--workers pwa-hak", str(raised.exception))
+        templates.require_one_host("train-gpu", "pwa-hak")
+        templates.require_one_host("train-gpu", "pwa-hak:max")
+
+    def test_a_workers_file_must_hold_one_host(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "workers.json"
+            workers.write_json(path, {"schema": "forge.workers.v1", "workers": [{"host": "a"}, {"host": "b"}]})
+            with self.assertRaises(SystemExit):
+                templates.require_one_host("train-gpu", str(path))
+            workers.write_json(path, {"schema": "forge.workers.v1", "workers": [{"host": "a"}]})
+            templates.require_one_host("train-gpu", str(path))
+
+    def test_the_template_asks_for_one_host(self) -> None:
+        self.assertIs(True, templates.load_template(TEMPLATE).get("one_host"))
+
+
+class PinTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        run_dir = Path(self.dir.name) / "train-x"
+        self.manifest = templates.materialize_manifest(
+            expand(["--training", "enyo-1"]), run_name="train-x", run_dir=run_dir)
+        self.task = self.manifest["tasks"][0]
+
+    def claim(self, worker: str) -> dict[str, object] | None:
+        return tasks.claim_task(self.manifest, worker=worker, profile=None, lease_seconds=600, retry_failed=True)
+
+    def test_the_first_host_keeps_the_training(self) -> None:
+        self.assertIsNotNone(self.claim("pwa-hak"))
+        self.assertEqual("pwa-hak", tasks.task_pinned_host(self.manifest, self.task))
+        tasks.release_claim(self.manifest, self.task, worker="pwa-hak", claim_id=None)
+        # After a stop and resume another GPU host may ask first: it gets nothing.
+        self.assertIsNone(self.claim("pwa-llm"))
+        self.assertIsNotNone(self.claim("pwa-hak"))
+
+    def test_a_training_started_before_pins_is_pinned_by_its_heartbeat(self) -> None:
+        claimed = self.claim("pwa-hak")
+        assert claimed is not None
+        tasks.task_pin_path(self.manifest, self.task).unlink()
+        tasks.update_claim_heartbeat(self.manifest, self.task, worker="pwa-hak",
+                                     claim_id=str(claimed["claim"]["claim_id"]))
+        self.assertEqual("pwa-hak", tasks.task_pinned_host(self.manifest, self.task))
+
+    def test_other_kinds_are_not_pinned(self) -> None:
+        self.assertFalse(tasks.task_pins_to_host({**self.manifest, "kind": "sprt"}))
 
 
 class ProgressTests(unittest.TestCase):
@@ -193,7 +247,7 @@ class LocalStopResumeTests(unittest.TestCase):
             "FORGE_DISABLE_COORDINATOR_DISPATCH": "1",
             "FORGE_WORKERS": "",
             "FORGE_NOTIFY_COMMAND": "",
-            "STEP_SECONDS": "1",
+            "STEP_SECONDS": "0.2",
         }
         self.addCleanup(self.stop_everything)
 
@@ -235,7 +289,7 @@ class LocalStopResumeTests(unittest.TestCase):
         stopped = self.forge("stop", run, "--force")
         self.assertEqual(0, stopped.returncode, stopped.stdout + stopped.stderr)
         kept = self.checkpoints()
-        time.sleep(2.5)
+        time.sleep(1.0)  # five superbatches at 0.2 s
         self.assertEqual(kept, self.checkpoints(), "the trainer kept running after stop")
         self.assertEqual(0, self.counts(run)["done"])
 

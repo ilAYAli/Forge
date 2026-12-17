@@ -155,6 +155,43 @@ def worker_process_path(manifest: dict[str, Any], worker_id: str) -> Path:
     digest = hashlib.sha256(worker_id.encode("utf-8")).hexdigest()[:16]
     return worker_process_dir(manifest) / f"{digest}.json"
 
+def task_pins_to_host(manifest: dict[str, Any]) -> bool:
+    """Whether a task stays on the host that first ran it: a GPU training keeps its checkpoints there."""
+    if str(manifest.get("kind") or "") != "train":
+        return False
+    try:
+        return bool(manifest_task_resources(manifest).get("gpu"))
+    except SystemExit:
+        return False
+
+def task_pin_path(manifest: dict[str, Any], task: dict[str, Any]) -> Path:
+    return state_dir(manifest) / "pins" / f"{task['id']}.json"
+
+def task_pinned_host(manifest: dict[str, Any], task: dict[str, Any]) -> str | None:
+    payload = read_state_json(task_pin_path(manifest, task))
+    host = str(payload.get("host") or "").strip() if isinstance(payload, dict) else ""
+    return host or None
+
+def pin_task_host(manifest: dict[str, Any], task: dict[str, Any], host: str) -> None:
+    """Record the host a pinned task runs on; the first host stays (remove the file to move it)."""
+    if not task_pins_to_host(manifest) or task_pinned_host(manifest, task):
+        return
+    path = task_pin_path(manifest, task)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"schema": SCHEMA, "task": task["id"], "host": host, "pinned_at": now()}
+    try:
+        with open(path, "x", encoding="utf-8") as handle:
+            json.dump(payload, handle, sort_keys=True)
+            handle.write("\n")
+    except FileExistsError:
+        pass
+
+def task_pinned_elsewhere(manifest: dict[str, Any], task: dict[str, Any], worker: str) -> bool:
+    if not task_pins_to_host(manifest):
+        return False
+    host = task_pinned_host(manifest, task)
+    return host is not None and host != worker
+
 def update_worker_process_heartbeat(
     manifest: dict[str, Any],
     *,
@@ -804,6 +841,8 @@ def claim_task(
                         continue
                     if live_rechunk and preferred and preferred != worker:
                         continue
+                    if task_pinned_elsewhere(manifest, task, worker):
+                        continue
                     task_id = str(task.get("id") or "")
                     if task_id in markers["done"]:
                         continue
@@ -853,6 +892,7 @@ def claim_task(
                         payload["max_attempts"] = max_attempts
                     write_json(task_claim_path(manifest, task), payload)
                     write_json(task_heartbeat_path(manifest, task), payload)
+                    pin_task_host(manifest, task, worker)
                     return {
                         "task": task["id"],
                         "index": task.get("index"),
@@ -897,6 +937,8 @@ def claim_task(
     for task in sorted(manifest["tasks"], key=claim_order):
         preferred = str(task.get("claim_worker") or "").strip()
         if preferred and task.get("strict_claim_worker") and preferred != worker:
+            continue
+        if task_pinned_elsewhere(manifest, task, worker):
             continue
         if task_complete(manifest, task):
             continue
@@ -946,6 +988,7 @@ def claim_task(
             payload["max_attempts"] = max_attempts
         write_json(task_claim_path(manifest, task), payload)
         write_json(task_heartbeat_path(manifest, task), payload)
+        pin_task_host(manifest, task, worker)
         return {
             "task": task["id"],
             "index": task.get("index"),
@@ -1084,6 +1127,8 @@ def update_claim_heartbeat(
     if progress_data is not None:
         payload["progress_data"] = progress_data
     write_json(task_heartbeat_path(manifest, task), payload)
+    # A task that ran before pins existed is pinned by its next heartbeat.
+    pin_task_host(manifest, task, worker)
     if running:
         running_payload = {
             "schema": SCHEMA,

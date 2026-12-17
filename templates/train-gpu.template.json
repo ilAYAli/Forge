@@ -8,6 +8,7 @@
     "threads": "{threads}",
     "gpu": 1
   },
+  "one_host": true,
   "run_name": "train-{training}-{timestamp}",
   "work_dir": "{nnue_repo}",
   "parameters": {
