@@ -35,6 +35,24 @@ class SelfWorkerTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 workers.self_worker_name(WORKERS)
 
+    def test_workers_self_is_resolved_for_run(self) -> None:
+        from forge_lib import cli
+
+        seen: dict[str, object] = {}
+
+        def dispatch(args: argparse.Namespace, argv: list[str]) -> int:
+            seen.update(argv=argv, template_args=args.template_args)
+            return 0
+
+        for given, expected in ((["--workers", "self"], ["--workers", "pwa-hak"]),
+                                (["--workers=self"], ["--workers=pwa-hak"])):
+            argv = ["forge", "run", "train-gpu", "--training", "self", *given]
+            with mock.patch.object(sys, "argv", argv), mock.patch.object(cli, "dispatch_to_coordinator", dispatch), \
+                    mock.patch.object(workers, "self_worker_name", return_value="pwa-hak"):
+                cli.main()
+            self.assertEqual(["run", "train-gpu", "--training", "self", *expected], seen["argv"])
+            self.assertEqual(["--training", "self", *expected], seen["template_args"])
+
     def test_spec_replaces_only_self(self) -> None:
         with mock.patch.object(workers, "self_worker_name", return_value="pwa-hak"):
             self.assertEqual(workers.resolve_self_worker_spec("self:0"), "pwa-hak:0")

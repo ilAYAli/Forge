@@ -1150,6 +1150,30 @@ def main() -> int:
         if resolved != worker_value:
             argv[argv.index(worker_value)] = resolved
             args.worker = resolved
+    # --workers self (forge run, start, resume): this machine, resolved here for the same reason.
+    for index, item in enumerate(argv):
+        flag, equals, inline = item.partition("=")
+        if flag != "--workers":
+            continue
+        value = inline if equals else (argv[index + 1] if index + 1 < len(argv) else "")
+        resolved = resolve_self_worker_spec(value) if value else value
+        if resolved == value:
+            continue
+        if equals:
+            argv[index] = f"--workers={resolved}"
+        else:
+            argv[index + 1] = resolved
+        if getattr(args, "workers", None) == value:
+            args.workers = resolved
+        template_args = getattr(args, "template_args", None)
+        if isinstance(template_args, list):
+            template_args = list(template_args)
+            for position, part in enumerate(template_args):
+                if equals and part == item:
+                    template_args[position] = f"--workers={resolved}"
+                elif part == "--workers" and template_args[position + 1:position + 2] == [value]:
+                    template_args[position + 1] = resolved
+            args.template_args = template_args
     try:
         coordinator_result = dispatch_to_coordinator(args, argv)
         if coordinator_result is not None:
