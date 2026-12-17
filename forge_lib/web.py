@@ -1995,7 +1995,10 @@ _HTML = r"""<!DOCTYPE html>
       }
       const configuredTotal = graphXTotal(graph);
       const earlyStop = graphEarlyStop(run, allSeries, configuredTotal);
-      const xTotal = earlyStop?.observed || configuredTotal;
+      // A training resumed at superbatch 3231 of 3500 would sit at the far
+      // right of a 0..total axis: its axis spans the superbatches it logged.
+      const trainingKind = ['train', 'distributed-train'].includes(String(run?.kind || '').toLowerCase());
+      const xTotal = trainingKind ? null : (earlyStop?.observed || configuredTotal);
       allSeries.forEach(s => {
         s.points = graphDisplayPoints(s, s.rawPoints);
       });

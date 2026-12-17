@@ -5433,7 +5433,7 @@ def status_summary(
             progress_data = task_heartbeat_progress_data(manifest, task)
             if progress_data is None and state in {"running", "stale"}:
                 progress_data = active_task_log_progress_data(manifest, task)
-            elif manifest_kind in {"selfplay-to-bullet", "label-pgn", "label-tb"}:
+            elif manifest_kind in {"selfplay-to-bullet", "label-pgn", "label-tb", "train"}:
                 progress_data = active_task_log_progress_data(manifest, task) or progress_data
         if unbounded_label_input and isinstance(progress_data, dict):
             # The worker inherited the template's queueing split as `total`.
