@@ -528,10 +528,11 @@ _HTML = r"""<!DOCTYPE html>
       return 0;
     }
 
+    // 0: active, 1: queued, 2: everything else.
     function runDashboardGroup(r) {
       const state = String(r?.state || '');
-      if (state === 'queued' || state === 'stalled') return 0;
-      if (state === 'current' || state === 'stopping') return 1;
+      if (state === 'current' || state === 'stopping') return 0;
+      if (state === 'queued' || state === 'stalled') return 1;
       return 2;
     }
 
@@ -540,7 +541,7 @@ _HTML = r"""<!DOCTYPE html>
       for (const run of (runs || [])) groups[runDashboardGroup(run)].push(run);
       const newestFirst = (a, b) => runSortEpoch(b) - runSortEpoch(a)
         || String(b?.run || '').localeCompare(String(a?.run || ''));
-      groups[1].sort(newestFirst);
+      groups[0].sort(newestFirst);
       groups[2].sort(newestFirst);
       return groups.flat();
     }
@@ -2570,17 +2571,21 @@ _HTML = r"""<!DOCTYPE html>
         if (name && !runsByName.has(name)) runsByName.set(name, run);
       }
       const orderedRuns = orderDashboardRuns([...runsByName.values()]);
-      const queuedRuns = orderedRuns.filter(run => runDashboardGroup(run) === 0);
-      const liveRuns = orderedRuns.filter(run => runDashboardGroup(run) === 1);
+      const liveRuns = orderedRuns.filter(run => runDashboardGroup(run) === 0);
+      const queuedRuns = orderedRuns.filter(run => runDashboardGroup(run) === 1);
       const otherRuns = orderedRuns.filter(run => runDashboardGroup(run) === 2);
       const speedRuns = Array.isArray(statusData.speed_runs) ? statusData.speed_runs : [];
       // A finished speed run belongs in the history, like a finished SPRT run; only live ones on top.
       const speedLive = speedRuns.filter(sr => ['running', 'starting'].includes(String(sr.status || '')));
       const speedDone = speedRuns.filter(sr => !speedLive.includes(sr));
+      // Every active run on top, the one started last first, then the queue.
+      const activeParts = [
+        ...liveRuns.map(run => ({epoch: runSortEpoch(run), html: renderRun(run, false)})),
+        ...speedLive.map(sr => ({epoch: Number(sr.created_epoch) || 0, html: renderSpeedRun(sr)})),
+      ].sort((a, b) => b.epoch - a.epoch).map(part => part.html);
       const parts = [
+        ...activeParts,
         ...queuedRuns.map(run => renderRun(run, false)),
-        ...speedLive.map(sr => renderSpeedRun(sr)),
-        ...liveRuns.map(run => renderRun(run, false)),
       ];
       const collapsedFailures = Array.isArray(statusData.collapsed_failures)
         ? statusData.collapsed_failures.map(String).filter(Boolean)

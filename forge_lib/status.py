@@ -932,12 +932,14 @@ def run_attention_sort_key(summary: dict[str, Any]) -> tuple[Any, ...]:
 
 
 def run_start_sort_key(summary: dict[str, Any]) -> tuple[int, float, str]:
+    """Active runs first, the one started last on top; then queued runs in
+    queue order; then the rest, newest first."""
     if run_queue_requested(summary):
         queued_epoch, name = run_queued_sort_key(summary)
-        return (0, queued_epoch, name)
+        return (1, queued_epoch, name)
 
     if run_active_count(summary) > 0 or run_launching(summary):
-        group = 1
+        group = 0
     else:
         group = 2
     created_epoch = run_start_epoch(summary)

@@ -1843,6 +1843,7 @@ console.log(JSON.stringify(orderDashboardRuns([
   {run:'done-27', state:'done', created_at:'2026-11-27T12:00:00+00:00'},
   {run:'live-23', state:'current', created_at:'2026-11-23T12:00:00+00:00'},
   {run:'stopped-25', state:'stopped', created_at:'2026-11-25T12:00:00+00:00'},
+  {run:'live-24', state:'current', created_at:'2026-11-24T12:00:00+00:00'},
   {run:'queued-20', state:'queued', created_at:'2026-11-20T12:00:00+00:00'},
   {run:'done-21', state:'done', created_at:'2026-11-21T12:00:00+00:00'},
 ]).map(run => run.run)));
@@ -1862,7 +1863,7 @@ console.log(JSON.stringify(orderDashboardRuns([
                 '{"start":"02 Jul 21:16","elapsed":"3h26m"}',
                 '{"start":"21:16","elapsed":"3h26m"}',
                 '{"start":"29 Jul 21:55","elapsed":"4m"}',
-                '["queued-20","live-23","done-27","stopped-25","done-21"]',
+                '["live-24","live-23","queued-20","done-27","stopped-25","done-21"]',
             ],
             result.stdout.splitlines(),
         )
@@ -13107,10 +13108,10 @@ console.log(JSON.stringify(orderDashboardRuns([
 
         self.assertEqual(0, status.returncode)
         self.assertIn("run=marked-queued", status.stdout)
-        self.assertLess(status.stdout.index("run=marked-queued"), status.stdout.index("run=active-run"))
+        self.assertLess(status.stdout.index("run=active-run"), status.stdout.index("run=marked-queued"))
         payload = json.loads(payload_result.stdout)
-        self.assertEqual("queued", payload["runs"][0]["state"])
-        self.assertEqual("marked-queued", payload["runs"][0]["run"])
+        self.assertEqual(["active-run", "marked-queued"], [run["run"] for run in payload["runs"]])
+        self.assertEqual("queued", payload["runs"][1]["state"])
 
     def test_load_run_summaries_skips_manifest_that_disappears(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -13338,7 +13339,7 @@ console.log(JSON.stringify(orderDashboardRuns([
         self.assertEqual(["sprt-27", "sprt-23"], [run["run"] for run in attention])
         self.assertEqual(["sprt-27", "sprt-23"], [run["run"] for run in all_runs])
 
-    def test_status_orders_queued_then_live_then_other_runs_by_creation(self) -> None:
+    def test_status_orders_live_newest_first_then_queued_then_other_runs(self) -> None:
         def summary(name: str, day: str, **extra: Any) -> dict[str, Any]:
             return {
                 "run": name,
@@ -13362,13 +13363,16 @@ console.log(JSON.stringify(orderDashboardRuns([
             }),
             summary("queued-new", "29", queue={"requested_epoch": 200.0}),
             summary("stopped-21", "21", stop={}),
+            summary("live-25", "25", counts={
+                "done": 0, "fail": 0, "running": 1, "claimed": 0, "stale": 0, "pending": 0,
+            }),
             summary("queued-old", "20", queue={"requested_epoch": 100.0}),
         ]
 
         ordered = sorted(summaries, key=forge.run_start_sort_key)
 
         self.assertEqual(
-            ["queued-old", "queued-new", "live-23", "stopped-27", "stopped-21"],
+            ["live-25", "live-23", "queued-old", "queued-new", "stopped-27", "stopped-21"],
             [run["run"] for run in ordered],
         )
 
