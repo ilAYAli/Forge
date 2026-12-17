@@ -9852,7 +9852,7 @@ console.log(JSON.stringify(orderDashboardRuns([
             env = {"FORGE_CONFIG": str(config), "FORGE_RUNS_DIR": str(runs)}
             with mock.patch.dict(os.environ, env), \
                     mock.patch("forge_lib.workers.configured_coordinator_runs", return_value=None), \
-                    mock.patch("forge_lib.workers.single_active_local_run_name", return_value="sprt-x"), \
+                    mock.patch("forge_lib.workers.active_local_run_names", return_value=["sprt-x"]), \
                     mock.patch("forge_lib.workers.subprocess.run", return_value=subprocess.CompletedProcess([], 0)) as run, \
                     contextlib.redirect_stdout(io.StringIO()) as stdout:
                 hold = forge.build_parser().parse_args(["worker", "set", "pwa-mbp:0", "--reason", "lichess", "--force"])
@@ -9962,7 +9962,7 @@ console.log(JSON.stringify(orderDashboardRuns([
             forge.write_json(workers, original)
             with mock.patch.dict(os.environ, {"FORGE_CONFIG": str(config), "FORGE_RUNS_DIR": str(Path(tmp) / "runs")}), \
                     mock.patch("forge_lib.workers.configured_coordinator_runs", return_value=None), \
-                    mock.patch("forge_lib.workers.single_active_local_run_name", side_effect=SystemExit("no active run")), \
+                    mock.patch("forge_lib.workers.active_local_run_names", return_value=[]), \
                     contextlib.redirect_stdout(io.StringIO()) as stdout:
                 args = forge.build_parser().parse_args(["worker", "set", "pwa-mbp:50%"])
                 self.assertEqual(0, forge.cmd_worker_set(args))

@@ -3,8 +3,8 @@
 A host's capacity always comes from its detected hardware.  ``forge worker set
 host:N`` without a run caps it for a while, for example while a lichess bot
 plays on that host: ``forge worker set pwa-mbp:0 --reason lichess``.  The cap
-is a hold kept on the coordinator; it applies to the active run at once and to
-every run started while it lasts, and ends with ``forge worker set host:max``
+is a hold kept on the coordinator; it applies to every active run at once and
+to every run started while it lasts, and ends with ``forge worker set host:max``
 or when its ``--for`` duration runs out.
 
 A host can have several holds at once, one per owner: the reason given

@@ -221,7 +221,7 @@ def add_worker_set_options(parser: argparse.ArgumentParser) -> None:
         "run",
         nargs="?",
         help=(
-            "Change only this run. Without it the value is the host's limit for the active run and every new run "
+            "Change only this run. Without it the value is the host's limit for every active run and every new run "
             "until changed; host:max clears the limit."
         ),
     )

@@ -3499,6 +3499,16 @@ def single_active_run_name(summaries: list[dict[str, Any]], *, source: str = "")
 def single_active_local_run_name(*, lease_seconds: int) -> str:
     return single_active_run_name(load_live_run_summaries(lease_seconds=lease_seconds))
 
+def active_local_run_names(*, lease_seconds: int) -> list[str]:
+    """Every active run, the one started last first."""
+    active = [
+        status_summary_from_payload(summary)
+        for summary in load_live_run_summaries(lease_seconds=lease_seconds)
+        if isinstance(summary, dict)
+    ]
+    active = [summary for summary in active if run_current(summary)]
+    return [str(summary["run"]) for summary in sorted(active, key=run_start_sort_key)]
+
 def single_active_coordinator_run_name(coordinator_runs: str, *, lease_seconds: int) -> str:
     result = run_coordinator_command(
         coordinator_runs,
@@ -4074,13 +4084,21 @@ def run_host_utilization(workers_path: Path, host: str) -> str | None:
 
 def apply_hold_to_active_run(host: str, *, force: bool, lease_seconds: int, label: str, add_missing: bool,
                              run_name: str | None = None) -> int:
-    """Re-resolve a host in the active run so a new or released hold takes effect."""
+    """Re-resolve a host in the active runs so a new or released hold takes effect.
+
+    Without ``run_name`` every active run follows the hold.
+    """
     if run_name is None:
-        try:
-            run_name = single_active_local_run_name(lease_seconds=lease_seconds)
-        except SystemExit:
+        run_names = active_local_run_names(lease_seconds=lease_seconds)
+        if not run_names:
             print(f"{label}: no active run; applies to the next run")
             return 0
+        returncode = 0
+        for name in run_names:
+            returncode = max(returncode, apply_hold_to_active_run(
+                host, force=force, lease_seconds=lease_seconds, label=label, add_missing=add_missing, run_name=name,
+            ))
+        return returncode
     _, _, workers_path = materialized_run_paths(run_dir_for_name(run_name), label=run_name)
     utilization = run_host_utilization(workers_path, host)
     if utilization is None and not add_missing:
