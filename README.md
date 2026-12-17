@@ -151,9 +151,16 @@ forge start manifest.json --workers workers.json --replace
 
 `start` materializes `runs/<run>/manifest.json` and `workers.json`, syncs inputs,
 checks prerequisites, launches workers, and optionally waits/merges. Forge runs
-at most one run at a time; additional runs wait in FIFO order and are shown in
+one fleet run at a time; additional runs wait in FIFO order and are shown in
 status/web. Dead queue monitors are restarted when a new run is queued or the
 coordinator web server starts.
+
+A run whose template takes its hosts (`"take_hosts": true`, for a run pinned to
+chosen hosts such as a training on one GPU host) does not wait in that queue.
+It takes its hosts from the running runs: their tasks on those hosts go back to
+their queue (a resumable task keeps its progress) and the hosts show as limited
+by that run. When it finishes or is stopped, the other runs get the hosts back.
+Two such runs wait for each other only when they want the same host.
 Worker setup runs in parallel and waits for each host's real success, failure,
 or `--remote-timeout-seconds`; a faster host never cancels slower setup.
 

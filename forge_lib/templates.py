@@ -1413,6 +1413,12 @@ def expand_template(
         manifest["finalize"] = safe_format(finalizer, values)
     if template.get("resources") is not None:
         manifest["resources"] = template_resources(template, values)
+    take_hosts = template.get("take_hosts")
+    if take_hosts is not None:
+        if not isinstance(take_hosts, bool):
+            raise SystemExit(f"{template_name}: take_hosts must be true or false")
+        if take_hosts:
+            manifest["take_hosts"] = True
     if template_name == "spsa":
         attach_spsa_manifest_config(manifest, params)
     validate_manifest_payload(manifest, label=f"template {template_name}")

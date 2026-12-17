@@ -1863,14 +1863,60 @@ def run_blocks_queue(summary: dict[str, Any]) -> bool:
     return run_active_count(summary) > 0 or run_current(summary)
 
 
-def queue_blockers_for_run(run_name: str, summaries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+# A run that takes its hosts holds each of them at 0 for the other runs; the
+# hold lives this long without renewal by the run's wait monitor.
+TAKE_HOSTS_LEASE_SECONDS = 900
+
+
+def manifest_takes_hosts(manifest: Any) -> bool:
+    """Whether a run takes its hosts from other runs instead of waiting in the queue."""
+    return isinstance(manifest, dict) and bool(manifest.get("take_hosts"))
+
+
+def summary_takes_hosts(summary: dict[str, Any]) -> bool:
+    return manifest_takes_hosts(summary.get("manifest_payload"))
+
+
+def summary_hosts(summary: dict[str, Any]) -> set[str]:
+    """The hosts in a run's workers snapshot."""
+    manifest = str(summary.get("manifest") or "")
+    if not manifest:
+        return set()
+    try:
+        payload = read_json(Path(manifest).parent / "workers.json")
+        records = worker_records_from_payload(payload, label="workers", allow_empty=True)
+    except (OSError, ValueError, SystemExit):
+        return set()
+    return {worker_host(record) for record in records}
+
+
+def queue_blockers_for_run(
+    run_name: str,
+    summaries: list[dict[str, Any]],
+    *,
+    takes_hosts: bool | None = None,
+    hosts: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """The runs ``run_name`` waits for.
+
+    Runs that use the fleet wait for each other in FIFO order.  A run that
+    takes its hosts never waits for those: it takes its hosts from them.  It
+    waits only for an earlier run that takes one of the same hosts.
+    ``takes_hosts``/``hosts`` describe a run not materialized yet.
+    """
     target = next((summary for summary in summaries if str(summary.get("run")) == run_name), None)
+    target_takes = summary_takes_hosts(target or {}) if takes_hosts is None else takes_hosts
+    target_hosts = (summary_hosts(target) if target else set()) if hosts is None else set(hosts)
     target_key = queued_run_sort_key(target or {"run": run_name})
     target_has_turn = bool(target and (run_blocks_queue(target) or run_queue_requested(target)))
     blockers = []
     for summary in summaries:
         name = str(summary.get("run") or "")
         if name == run_name:
+            continue
+        if summary_takes_hosts(summary) != target_takes:
+            continue
+        if target_takes and not summary_hosts(summary) & target_hosts:
             continue
         if run_blocks_queue(summary):
             blockers.append(summary)
@@ -1881,6 +1927,50 @@ def queue_blockers_for_run(run_name: str, summaries: list[dict[str, Any]]) -> li
         ):
             blockers.append(summary)
     return blockers
+
+def take_run_hosts(run_name: str, hosts: list[str], *, lease_seconds: int, label: str) -> None:
+    """Hold ``hosts`` at 0 for every other run, and make the active ones give them up now.
+
+    Tasks of other runs on those hosts are stopped and returned to their
+    queue (as ``worker set host:0 --force`` does); a resumable task keeps
+    its progress.
+    """
+    from .holds import run_owner, set_hold
+
+    for host in hosts:
+        set_hold(host, "0", reason=f"taken by {run_name}", seconds=TAKE_HOSTS_LEASE_SECONDS, owner=run_owner(run_name))
+    others = [name for name in active_local_run_names(lease_seconds=lease_seconds) if name != run_name]
+    for host in hosts:
+        print(f"{label}: {run_name} takes {host}" + (f" from {', '.join(others)}" if others else ""), flush=True)
+        for other in others:
+            apply_hold_to_active_run(host, force=True, lease_seconds=lease_seconds, label=label,
+                                     add_missing=False, run_name=other)
+
+
+def release_run_hosts(run_name: str, *, lease_seconds: int, label: str) -> list[str]:
+    """End ``run_name``'s holds on the hosts it took; the other active runs get them back."""
+    from .holds import clear_hold, run_held_hosts, run_owner
+
+    hosts = run_held_hosts(run_name)
+    if not hosts:
+        return []
+    for host in hosts:
+        clear_hold(host, run_owner(run_name))
+    others = [name for name in active_local_run_names(lease_seconds=lease_seconds) if name != run_name]
+    for host in hosts:
+        print(f"{label}: {run_name} gives back {host}", flush=True)
+        for other in others:
+            apply_hold_to_active_run(host, force=False, lease_seconds=lease_seconds, label=label,
+                                     add_missing=True, run_name=other)
+    return hosts
+
+
+def renew_run_hosts(run_name: str) -> None:
+    from .holds import renew_hold, run_held_hosts, run_owner
+
+    for host in run_held_hosts(run_name):
+        renew_hold(host, run_owner(run_name), TAKE_HOSTS_LEASE_SECONDS)
+
 
 def active_or_queued_blockers(run_name: str, *, lease_seconds: int) -> list[dict[str, Any]]:
     return queue_blockers_for_run(
@@ -2457,19 +2547,26 @@ def run_deploy(args: argparse.Namespace) -> int:
             target = next((summary for summary in summaries if str(summary.get("run")) == run_name), None)
             existing_queue = target.get("queue") if isinstance(target, dict) else None
             blockers = queue_blockers_for_run(run_name, summaries)
-        run_dir, manifest_path, workers_path = materialize_run(
-            template_path=template_path,
-            workers_arg=str(args.workers),
-            inline_worker_defaults=getattr(args, "worker_defaults", None),
-            workers_snapshot_payload=getattr(args, "worker_snapshot_payload", None),
-            preserve_workers_snapshot=bool(getattr(args, "preserve_workers_snapshot", False)),
-            comment=getattr(args, "comment", None),
-            run_name_arg=getattr(args, "run", None),
-            resume=bool(getattr(args, "resume", False)),
-            replace=bool(getattr(args, "replace", False)),
-            attach_existing=attach_existing,
-        )
+        from .holds import resolving_for_run
+
+        with resolving_for_run(run_name):
+            run_dir, manifest_path, workers_path = materialize_run(
+                template_path=template_path,
+                workers_arg=str(args.workers),
+                inline_worker_defaults=getattr(args, "worker_defaults", None),
+                workers_snapshot_payload=getattr(args, "worker_snapshot_payload", None),
+                preserve_workers_snapshot=bool(getattr(args, "preserve_workers_snapshot", False)),
+                comment=getattr(args, "comment", None),
+                run_name_arg=getattr(args, "run", None),
+                resume=bool(getattr(args, "resume", False)),
+                replace=bool(getattr(args, "replace", False)),
+                attach_existing=attach_existing,
+            )
         manifest = load_manifest(manifest_path)
+        takes_hosts = manifest_takes_hosts(manifest) and not attach_existing
+        taken_hosts = sorted({worker_host(worker) for worker in load_workers(workers_path)}) if takes_hosts else []
+        if takes_hosts:
+            blockers = queue_blockers_for_run(run_name, summaries, takes_hosts=True, hosts=set(taken_hosts))
         command = queue_resume_command(args, run_name)
         queued = bool(blockers)
         if queued:
@@ -2510,6 +2607,9 @@ def run_deploy(args: argparse.Namespace) -> int:
         print(f"{label}: queue monitor pid={monitor_pid}")
         print(f"{label}: status: forge status {run_name} --verbose")
         return 0
+
+    if taken_hosts:
+        take_run_hosts(run_name, taken_hosts, lease_seconds=lease_seconds, label=label)
 
     launch_workers_payload = getattr(args, "launch_workers_payload", None)
     workers = (
@@ -4171,6 +4271,15 @@ class LimitFollower:
             self.seen[host] = limit
 
     def follow(self, *, can_launch: bool, now: float | None = None) -> None:
+        from .holds import resolving_for_run
+
+        # A run that took its hosts keeps them while its monitor lives; its
+        # own holds are not limits for it to follow.
+        renew_run_hosts(self.run_name)
+        with resolving_for_run(self.run_name):
+            self._follow(can_launch=can_launch, now=now)
+
+    def _follow(self, *, can_launch: bool, now: float | None = None) -> None:
         from .catch_up import start_due
         from .holds import active_holds, expire_holds, limit_rank
 
@@ -4297,11 +4406,14 @@ def cmd_worker_set(args: argparse.Namespace) -> int:
     for run_name, manifest_path, workers_path in targets:
         force = bool(getattr(args, "force", False))
         manifest = load_manifest(manifest_path)
-        set_worker = resolve_worker_set_record(
-            worker_set_record_from_arg(str(args.worker), inline_defaults_path=workers_path),
-            manifest,
-            allow_oversubscribe=force,
-        )
+        from .holds import resolving_for_run
+
+        with resolving_for_run(run_name):
+            set_worker = resolve_worker_set_record(
+                worker_set_record_from_arg(str(args.worker), inline_defaults_path=workers_path),
+                manifest,
+                allow_oversubscribe=force,
+            )
         host = worker_host(set_worker)
         desired_slots = worker_record_slots(set_worker)
         current_payload = read_json(workers_path)

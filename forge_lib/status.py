@@ -804,7 +804,7 @@ def missing_worker_specs(manifest_path: Path, summary: dict[str, Any]) -> list[s
         if host:
             live[host] = live.get(host, 0) + 1
     from .capacity import utilization_is_zero
-    from .holds import host_hold_limit
+    from .holds import host_hold_limit, resolving_for_run
 
     specs = []
     for worker in workers:
@@ -812,7 +812,8 @@ def missing_worker_specs(manifest_path: Path, summary: dict[str, Any]) -> list[s
             continue
         host = str(worker.get("host") or "").strip()
         slots = configured_worker_slots(worker)
-        hold = host_hold_limit(host) if host else None
+        with resolving_for_run(manifest_path.parent.name):
+            hold = host_hold_limit(host) if host else None
         if hold is not None and utilization_is_zero(str(hold)):
             # Paused with worker set host:0 (training, timing): not missing.
             continue
@@ -2929,6 +2930,9 @@ def cmd_stop(args: argparse.Namespace) -> int:
             preserve_active_tasks=not bool(getattr(args, "force", False)),
         )
         stopped += 1
+        from .workers import release_run_hosts
+
+        release_run_hosts(path.parent.name, lease_seconds=args.lease_seconds, label="stop")
         if bool(getattr(args, "force", False)):
             from .cloud import release_run
 
@@ -6000,6 +6004,14 @@ def _cmd_wait(args: argparse.Namespace) -> int:
         from .cloud import release_run
 
         release_run(manifest_path.parent.name)
+        try:
+            from .workers import release_run_hosts
+
+            # A run that took its hosts gives them back now, not when the
+            # other runs' monitors notice its hold has outlived it.
+            release_run_hosts(manifest_path.parent.name, lease_seconds=args.lease_seconds, label="wait")
+        except Exception as exc:  # a broken holds file must not lose the completion
+            print(f"wait: giving back hosts failed: {exc}", file=sys.stderr)
         launch_request_path(manifest).unlink(missing_ok=True)
         payload = run_completion_event_payload(
             manifest_path=manifest_path,

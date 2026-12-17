@@ -103,3 +103,23 @@ change, or enforce mode refuses it:
 
 Add a case to `tests/test_gate.py`. Then check a real run in audit mode with
 `forge gate log --refused` before enforcing.
+
+## Runs that take their hosts (`take_hosts`)
+
+A template with `"take_hosts": true` puts `take_hosts` in its manifest. Such a
+run skips the fleet queue (`queue_blockers_for_run`: runs that take hosts and
+runs that do not never block each other; two that take hosts block each other
+only when their `workers.json` snapshots share a host).
+
+At launch `run_deploy` calls `take_run_hosts`: a hold at 0 owned by
+`run:<run>` on each host (lease `TAKE_HOSTS_LEASE_SECONDS`), then
+`worker set host:N OTHER --force` for every other active run. The run's
+`LimitFollower` renews the lease each monitor round. `release_run_hosts` ends
+the holds when the run finishes (`cmd_wait`'s `finish`) or is stopped
+(`cmd_stop`) and gives the hosts back to the other active runs; a run whose
+monitor died loses its hosts when the lease runs out.
+
+A run is never limited by its own hold: inside `holds.resolving_for_run(run)`
+every hold lookup leaves that run's holds out. It wraps materializing the run,
+`worker set HOST RUN`, the missing-worker check and the run's `LimitFollower`;
+new code that resolves hosts for a known run must use it too.

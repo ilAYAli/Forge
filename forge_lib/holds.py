@@ -14,6 +14,11 @@ limit applies, and each owner sets and releases only its own hold, so a run
 releasing its hold never puts back a host that lichess paused meanwhile.
 Run holds always have a lease, renewed while the run lives.
 
+A run that takes its hosts (a template with ``"take_hosts": true``, such as a
+training pinned to one GPU host) holds each of them at 0 as ``run:<run>``.  Its
+own hold does not limit the run itself: while Forge resolves hosts for a run
+(inside :func:`resolving_for_run`), that run's holds are invisible.
+
 A soft hold (``--soft``, used by a training that pauses its own host) is a
 default: while the host has any other hold that is neither soft nor a run's,
 the soft hold steps aside, so ``forge worker set pwa-hak:8`` lets Forge use 8
@@ -22,13 +27,15 @@ threads beside the training.  It applies again once that hold ends.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import fcntl
 import functools
 import re
 import socket
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from .capacity import normalize_utilization, parse_utilization
 from .core import read_json, runs_dir, write_json
@@ -64,6 +71,20 @@ def is_run_owner(owner: str) -> bool:
 
 def run_owner(run_id: str) -> str:
     return f"{RUN_OWNER_PREFIX}{run_id}"
+
+
+# The run whose hosts are being resolved: its own holds do not limit it.
+_RESOLVING_RUN: contextvars.ContextVar[str | None] = contextvars.ContextVar("forge_resolving_run", default=None)
+
+
+@contextlib.contextmanager
+def resolving_for_run(run_name: str | None) -> Iterator[None]:
+    """Hide ``run_name``'s own holds from every hold lookup inside the block."""
+    token = _RESOLVING_RUN.set(run_name or None)
+    try:
+        yield
+    finally:
+        _RESOLVING_RUN.reset(token)
 
 
 def _read() -> dict[str, dict[str, dict[str, Any]]]:
@@ -173,12 +194,21 @@ def active_owned_holds(now: float | None = None) -> dict[str, dict[str, dict[str
         holds = _read()
     except SystemExit:
         return {}
+    resolving = _RESOLVING_RUN.get()
+    own = run_owner(resolving) if resolving else None
     result = {}
     for host, owned in holds.items():
-        live = {owner: hold for owner, hold in owned.items() if not _expired(hold, now)}
+        live = {owner: hold for owner, hold in owned.items() if not _expired(hold, now) and owner != own}
         if live:
             result[host] = live
     return result
+
+
+def run_held_hosts(run_name: str, now: float | None = None) -> list[str]:
+    """The hosts ``run_name`` holds itself (a run that takes its hosts)."""
+    now = time.time() if now is None else now
+    owner = run_owner(run_name)
+    return sorted(host for host, owned in _read().items() if owner in owned and not _expired(owned[owner], now))
 
 
 def active_holds(now: float | None = None) -> dict[str, dict[str, Any]]:
