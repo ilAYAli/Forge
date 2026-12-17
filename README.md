@@ -215,6 +215,24 @@ forge sprt --candidate ... --reference stockfish --tc 10+0.1 --candidate-tc 60+0
 Such results are recorded with both clocks (`60+0.6 vs 10+0.1`, candidate
 first).
 
+## Training On A GPU Host
+
+```sh
+forge run train-gpu --training enyo-29.5.1 --workers pwa-llm
+forge stop train-enyo-29.5.1-<timestamp> --force   # pause now
+forge resume train-enyo-29.5.1-<timestamp>         # continue from the last checkpoint
+```
+
+`train-gpu` runs `tools/bullet/train all` for `runs/TRAINING/build.resolved.json`
+in the NNUE checkout (`--nnue-repo`, default `~/code/chess/nnue`) on the one
+GPU host named. It takes that host's GPU and `--threads` CPU threads (default
+20); other runs keep the rest of the host. `stop --force` ends the trainer at
+once and keeps its checkpoints: work since the last saved checkpoint is done
+again on resume. A plain `stop` waits for the training to finish.
+
+The run only trains. Run `./nnue train` afterwards for the gates, SPRT and
+result commit: it finds the training complete and goes straight on.
+
 ## Status
 
 ```sh
