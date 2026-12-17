@@ -946,19 +946,35 @@ def run_attention_sort_key(summary: dict[str, Any]) -> tuple[Any, ...]:
     return run_start_sort_key(summary)
 
 
-def run_start_sort_key(summary: dict[str, Any]) -> tuple[int, float, str]:
-    """Active runs first, the one started last on top; then queued runs in
-    queue order; then the rest, newest first."""
+def run_start_sort_key(summary: dict[str, Any]) -> tuple[int, float, float, str]:
+    """Active runs first, the one that finishes first on top (runs without an
+    ETA after them, the one started last first); then queued runs in queue
+    order; then the rest, newest first."""
     if run_queue_requested(summary):
         queued_epoch, name = run_queued_sort_key(summary)
-        return (1, queued_epoch, name)
+        return (1, queued_epoch, 0.0, name)
 
+    name = str(summary.get("run") or "")
+    newest_first = -(run_start_epoch(summary) or 0.0)
     if run_active_count(summary) > 0 or run_launching(summary):
-        group = 0
-    else:
-        group = 2
-    created_epoch = run_start_epoch(summary)
-    return (group, -(created_epoch or 0.0), str(summary.get("run") or ""))
+        eta = run_eta_seconds(summary)
+        return (0, eta if eta is not None else math.inf, newest_first, name)
+    return (2, newest_first, 0.0, name)
+
+
+ETA_FIELD_RE = re.compile(r"^eta~?=(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$")
+
+
+def run_eta_seconds(summary: dict[str, Any]) -> float | None:
+    """The run's remaining time, from its eta= progress field; None while unknown."""
+    if not isinstance(summary.get("active"), list):
+        return None
+    for field in summary_progress_fields(summary):
+        match = ETA_FIELD_RE.match(str(field))
+        if match and any(match.groups()):
+            days, hours, minutes, seconds = (int(value or 0) for value in match.groups())
+            return float(days * 86400 + hours * 3600 + minutes * 60 + seconds)
+    return None
 
 
 def run_start_epoch(summary: dict[str, Any]) -> float | None:

@@ -536,12 +536,28 @@ _HTML = r"""<!DOCTYPE html>
       return 2;
     }
 
+    // When an active run should finish; Infinity while its ETA is unknown.
+    function runFinishEpoch(r, now = Date.now() / 1000) {
+      const eta = parseEtaStr(etaFromFields(r?.display?.fields || r?.progress_fields)) ?? runEtaS(r);
+      return typeof eta === 'number' ? now + eta : Infinity;
+    }
+
+    // The active run that finishes first on top; without an ETA, newest first.
+    function finishingFirst(a, b) {
+      if (a.finish !== b.finish) return a.finish === Infinity ? 1 : b.finish === Infinity ? -1 : a.finish - b.finish;
+      return b.epoch - a.epoch;
+    }
+
     function orderDashboardRuns(runs) {
       const groups = [[], [], []];
       for (const run of (runs || [])) groups[runDashboardGroup(run)].push(run);
       const newestFirst = (a, b) => runSortEpoch(b) - runSortEpoch(a)
         || String(b?.run || '').localeCompare(String(a?.run || ''));
-      groups[0].sort(newestFirst);
+      const now = Date.now() / 1000;
+      groups[0] = groups[0]
+        .map(run => ({run, finish: runFinishEpoch(run, now), epoch: runSortEpoch(run)}))
+        .sort(finishingFirst)
+        .map(item => item.run);
       groups[2].sort(newestFirst);
       return groups.flat();
     }
@@ -2600,11 +2616,14 @@ _HTML = r"""<!DOCTYPE html>
       // A finished speed run belongs in the history, like a finished SPRT run; only live ones on top.
       const speedLive = speedRuns.filter(sr => ['running', 'starting'].includes(String(sr.status || '')));
       const speedDone = speedRuns.filter(sr => !speedLive.includes(sr));
-      // Every active run on top, the one started last first, then the queue.
+      // Every active run on top, the one that finishes first first, then the queue.
       const activeParts = [
-        ...liveRuns.map(run => ({epoch: runSortEpoch(run), html: renderRun(run, false)})),
-        ...speedLive.map(sr => ({epoch: Number(sr.created_epoch) || 0, html: renderSpeedRun(sr)})),
-      ].sort((a, b) => b.epoch - a.epoch).map(part => part.html);
+        ...liveRuns.map(run => ({finish: runFinishEpoch(run), epoch: runSortEpoch(run), html: renderRun(run, false)})),
+        ...speedLive.map(sr => {
+          const eta = Number(sr.eta_epoch);
+          return {finish: Number.isFinite(eta) && eta > 0 ? eta : Infinity, epoch: Number(sr.created_epoch) || 0, html: renderSpeedRun(sr)};
+        }),
+      ].sort(finishingFirst).map(part => part.html);
       const parts = [
         ...activeParts,
         ...queuedRuns.map(run => renderRun(run, false)),

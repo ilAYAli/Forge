@@ -1829,7 +1829,9 @@ console.log(JSON.stringify({band, domain, maxBandRadius, zero, last, delta: zero
 
         start = web._HTML.index("    function fmtAge")
         end = web._HTML.index("    let soundEnabled", start)
-        probe = web._HTML[start:end] + """
+        eta_start = web._HTML.index("    function etaFromFields")
+        eta_end = web._HTML.index("    function runDescriptionText", eta_start)
+        probe = web._HTML[eta_start:eta_end] + web._HTML[start:end] + """
 const runs = [
   {run: 'native-4.20.0-rc1-sprt-1500-20260630-141436'},
   {run: 'sprt-enyo_f908b4b-1000-20260630-152429', created_at: '2026-06-30T15:24:29+0200'},

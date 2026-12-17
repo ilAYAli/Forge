@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import subprocess
 import sys
@@ -14,7 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from forge_lib import workers  # noqa: E402
+from forge_lib import status, workers  # noqa: E402
 
 
 def summary(name: str, day: str, *, running: int = 0, pending: int = 0, **extra: object) -> dict[str, object]:
@@ -96,3 +97,41 @@ class HoldAppliesToEveryActiveRunTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ActiveRunOrderTests(unittest.TestCase):
+    def test_the_active_run_that_finishes_first_is_on_top(self) -> None:
+        etas = {"train-long": ["eta=9h42m"], "sprt-short": ["games=10/100", "eta=25m"], "sprt-new": []}
+        summaries = [
+            summary("finished", "16"),
+            summary("train-long", "15", running=1),
+            summary("sprt-new", "17", running=4),
+            summary("sprt-short", "10", running=4),
+            summary("queued", "17", pending=1, queue={"requested_epoch": 100.0}),
+        ]
+        for item in summaries:
+            item["active"] = []
+        with mock.patch.object(status, "summary_progress_fields", side_effect=lambda item: etas.get(item["run"], [])):
+            ordered = [item["run"] for item in sorted(summaries, key=status.run_start_sort_key)]
+        # Without an ETA a run follows those with one.
+        self.assertEqual(["sprt-short", "train-long", "sprt-new", "queued", "finished"], ordered)
+
+    def test_the_web_puts_the_run_that_finishes_first_on_top(self) -> None:
+        import forge_lib.web as web
+
+        html = web._HTML
+        probe = (
+            html[html.index("    function etaFromFields"):html.index("    function runDescriptionText")]
+            + html[html.index("    function fmtAge"):html.index("    let soundEnabled")]
+            + """
+console.log(JSON.stringify(orderDashboardRuns([
+  {run:'train-long', state:'current', created_at:'2026-12-15T12:00:00+00:00', display:{fields:['eta=9h42m']}},
+  {run:'sprt-new', state:'current', created_at:'2026-12-17T12:00:00+00:00', display:{fields:[]}},
+  {run:'sprt-short', state:'current', created_at:'2026-12-10T12:00:00+00:00', display:{fields:['eta=25m']}},
+  {run:'done', state:'done', created_at:'2026-12-16T12:00:00+00:00'},
+]).map(run => run.run)));
+"""
+        )
+        result = subprocess.run(["node", "-e", probe], text=True, capture_output=True, check=False)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["sprt-short", "train-long", "sprt-new", "done"], json.loads(result.stdout))
