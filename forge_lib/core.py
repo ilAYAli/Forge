@@ -4,6 +4,7 @@ import argparse
 import concurrent.futures
 import copy
 import datetime
+import functools
 import hashlib
 import json
 import os
@@ -802,3 +803,20 @@ def colorize(text: str, color: str, *, enabled: bool) -> str:
         "cyan": "36",
     }
     return f"\033[{colors[color]}m{text}\033[0m"
+
+
+# Reverse DNS for this machine's own name can take tens of seconds (VPN, a slow
+# resolver), and nothing changes while a process runs: look each name up once.
+@functools.lru_cache(maxsize=64)
+def host_fqdn(hostname: str) -> str:
+    return socket.getfqdn(hostname)
+
+
+@functools.lru_cache(maxsize=64)
+def host_aliases(name: str) -> tuple[str, ...]:
+    """The canonical name and aliases of ``name``; empty when it does not resolve."""
+    try:
+        canonical, aliases, _ = socket.gethostbyname_ex(name)
+    except OSError:
+        return ()
+    return (canonical, *aliases)

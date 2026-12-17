@@ -989,17 +989,13 @@ def normalize_host_name(value: str) -> str:
     return value.strip().lower().rstrip(".")
 
 def current_host_names() -> set[str]:
-    names = {socket.gethostname(), socket.getfqdn(), "localhost", "127.0.0.1", "::1"}
+    hostname = socket.gethostname()
+    names = {hostname, host_fqdn(hostname), "localhost", "127.0.0.1", "::1"}
     result = {normalize_host_name(name) for name in names if str(name).strip()}
     for name in list(result):
         if name in {"127.0.0.1", "::1"}:
             continue
-        try:
-            canonical, aliases, _ = socket.gethostbyname_ex(name)
-        except OSError:
-            continue
-        result.add(normalize_host_name(canonical))
-        result.update(normalize_host_name(alias) for alias in aliases)
+        result.update(normalize_host_name(alias) for alias in host_aliases(name))
     return result
 
 def local_addresses() -> set[str]:

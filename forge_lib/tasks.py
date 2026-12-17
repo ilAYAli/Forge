@@ -2022,7 +2022,7 @@ def cleanup_task_input_dirs(
     coordinator_host, _manifest_path = parse_coordinator(coordinator or "")
     local_names = {
         socket.gethostname().split(".", 1)[0],
-        socket.getfqdn().split(".", 1)[0],
+        host_fqdn(socket.gethostname()).split(".", 1)[0],
         "localhost",
         "127.0.0.1",
         "::1",

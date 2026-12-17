@@ -298,7 +298,7 @@ def state_control_command_args(name: str, args: argparse.Namespace) -> list[str]
 def coordinator_host_is_local(host: str) -> bool:
     name = host.rsplit("@", 1)[-1].lower()
     local = socket.gethostname().lower()
-    return name in {"localhost", "127.0.0.1", "::1", local, local.split(".")[0], socket.getfqdn().lower()}
+    return name in {"localhost", "127.0.0.1", "::1", local, local.split(".")[0], host_fqdn(socket.gethostname()).lower()}
 
 def run_state_control_on_coordinator(name: str, args: argparse.Namespace, coordinator_runs: str) -> int:
     host, runs_path = parse_coordinator(coordinator_runs)
