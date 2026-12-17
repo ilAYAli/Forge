@@ -144,6 +144,7 @@ class TakenHostsStayTests(unittest.TestCase):
                 mock.patch.object(workers, "materialized_run_paths", side_effect=paths), \
                 mock.patch.object(workers, "run_host_utilization", return_value=None), \
                 mock.patch.object(workers, "load_workers", return_value=[{"host": "pwa-hak"}, {"host": "pwa-llm"}]), \
+                mock.patch.object(workers, "default_workers_path", return_value=Path("workers.json")), \
                 mock.patch("forge_lib.holds.run_held_hosts", side_effect=lambda run: ["pwa-llm"] if run == "train-llm" else []), \
                 mock.patch.object(workers.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run, \
                 contextlib.redirect_stdout(io.StringIO()) as stdout:
