@@ -5151,6 +5151,24 @@ def parse_task_progress_text(text: str, config: Any, *, eta_epoch: float) -> dic
             return normalize_progress_data({"kind": "subtask", "done": done, "total": total, "eta_epoch": eta_epoch})
     return None
 
+def with_log_head_start(path: Path, data: dict[str, Any], config: Any, *, eta_epoch: float) -> dict[str, Any]:
+    """Take the attempt's first progress from the head of its log.
+
+    The tail holds only the last lines: its first superbatch moves forward
+    as the log grows, and a rate counted from it falls behind.  A task's log
+    is rewritten for each attempt, so its head is this attempt's start.
+    """
+    try:
+        with path.open("rb") as file:
+            head = file.read(65536).decode("utf-8", errors="replace")
+    except OSError:
+        return data
+    head_data = parse_task_progress_text(head, config, eta_epoch=eta_epoch)
+    start = head_data.get("start") if isinstance(head_data, dict) else None
+    if not isinstance(start, int) or start >= int(data["start"]):
+        return data
+    return {**data, "start": start}
+
 def task_log_progress_data(manifest: dict[str, Any], task: dict[str, Any]) -> dict[str, Any] | None:
     config = task.get("progress")
     best: dict[str, Any] | None = None
@@ -5161,6 +5179,8 @@ def task_log_progress_data(manifest: dict[str, Any], task: dict[str, Any]) -> di
         except OSError:
             continue
         data = parse_task_progress_text(text, config, eta_epoch=eta_epoch)
+        if isinstance(data, dict) and "start" in data:
+            data = with_log_head_start(path, data, config, eta_epoch=eta_epoch)
         pgn_data = (
             selfplay_pgn_progress_data(path, config, eta_epoch=eta_epoch)
             if str(manifest.get("kind") or "").lower() == "selfplay"

@@ -96,6 +96,22 @@ class ProgressTests(unittest.TestCase):
         # 4 superbatches in 600 s, not 3235.
         self.assertAlmostEqual(4 / 600, float(inferred["rate"]), places=4)
 
+    def test_the_start_is_read_from_the_log_head_once_it_leaves_the_tail(self) -> None:
+        manifest = expand(["--training", "enyo-29.5.1"])
+        task = manifest["tasks"][0]
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest["run_dir"] = tmp
+            log = status.task_log_path(manifest, task)
+            log.parent.mkdir(parents=True, exist_ok=True)
+            # Many lines per superbatch: the start soon leaves an 8 KiB tail.
+            log.write_text("".join(
+                f"superbatch {n}/3500 | 1100k pos/s | started: 21:56 | ETA: 05:26 (in 7h30m)\n"
+                for n in range(3231, 3245) for _ in range(40)
+            ), encoding="utf-8")
+            data = status.task_log_progress_data(manifest, task)
+            assert data is not None
+            self.assertEqual((3244, 3231), (data["done"], data["start"]))
+
     def test_no_rate_before_the_first_new_superbatch(self) -> None:
         data = {"done": 3231, "start": 3231, "total": 3500}
         self.assertNotIn("rate", status.infer_progress_rate(data, {"started_epoch": time.time() - 60}) or {})
