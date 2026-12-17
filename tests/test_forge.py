@@ -367,6 +367,31 @@ class ForgeTests(unittest.TestCase):
 
             self.assertEqual([10.0, 8.0], [row["elo"] for row in payload["rows"]])
 
+    def test_sprt_score_report_keeps_each_thread_count(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            database = Path(tmp) / "sprt.db"
+            self.make_sprt_report_db(database)
+            connection = sqlite3.connect(database)
+            connection.execute("ALTER TABLE sprt ADD COLUMN threads INTEGER")
+            connection.execute("UPDATE sprt SET threads = 1 WHERE id = 1")
+            # The same pair at 4 threads, later: it must not hide the 1-thread result.
+            connection.execute(
+                "INSERT INTO sprt VALUES (5, '2026-08-20', 'enyo-a.nn', 'ref.nn', 12.0, 1.0, 3.0, "
+                "'engine-a', 4000, 'run-a-4t', 'stockfish', 4)"
+            )
+            connection.commit()
+            connection.close()
+
+            payload = forge.sprt_score_report(
+                reference_net="ref.nn", candidate_net="enyo-*", min_games=1500, limit=20, db_path=database
+            )
+
+            self.assertIn("threads", payload["columns"])
+            self.assertEqual(
+                [(12.0, 4), (10.0, 1), (8.0, None)],
+                [(row["elo"], row["threads"]) for row in payload["rows"]],
+            )
+
     def test_sprt_score_report_reads_net_comparisons_from_the_candidate_net_side(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             database = Path(tmp) / "sprt.db"
@@ -550,7 +575,8 @@ class ForgeTests(unittest.TestCase):
             ranked = forge.sprt_score_report(reference_net="*", min_games=0, db_path=database)
             self.assertEqual([("enyo-a.nn", "engine-b"), ("enyo-a.nn", "engine-a")],
                              [(row["candidate_net"], row["candidate"]) for row in ranked["rows"]])
-            self.assertEqual(["rank", "elo", "ci", "candidate", "candidate_net", "reference", "reference_net", "tc", "games", "date"],
+            self.assertEqual(["rank", "elo", "ci", "candidate", "candidate_net", "reference", "reference_net", "tc", "threads",
+                              "games", "date"],
                              ranked["columns"])
             payload = forge.sprt_score_report(reference_net="*", min_games=0, db_path=database)
             self.assertIn("reference", payload["columns"])

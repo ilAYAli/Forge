@@ -120,6 +120,7 @@ def sprt_score_report(
     table_columns = {row[1] for row in connection.execute("PRAGMA table_info(sprt)")}
     has_tc = "tc" in table_columns
     has_ci = "ci" in table_columns
+    has_threads = "threads" in table_columns
     if has_tc:
         if tc_value == SPRT_DEFAULT_TC_FILTER:
             # Fixed-depth/node matches measure move quality, not playing
@@ -168,25 +169,29 @@ def sprt_score_report(
     flip_reference_sql, flip_reference_params = filter_sql("reference_net", reference_terms)
     flip_candidate_sql, flip_candidate_params = filter_sql("candidate_net", reference_terms)
 
-    columns = ["rank", "elo", "ci", "candidate", "candidate_net", "reference", "reference_net", "tc", "games", "date"]
+    columns = ["rank", "elo", "ci", "candidate", "candidate_net", "reference", "reference_net", "tc", "threads",
+               "games", "date"]
     if show_run:
         columns.append("run")
     tc_column = "tc" if has_tc else "NULL AS tc"
     ci_column = "ci" if has_ci else "NULL AS ci"
+    threads_column = "threads" if has_threads else "NULL AS threads"
     # A result whose candidate net is the reference net (nn-1a298 played as
     # the candidate against an Enyo net) is turned around: names swapped and
     # the Elo negated, so every row reads as the candidate net against the
-    # reference net. Then the latest result per group (SPRT_GROUPS) and tc.
+    # reference net. Then the latest result per group (SPRT_GROUPS), tc and
+    # engine threads: 1 and 4 threads are different tests. Results recorded
+    # before threads were (August 2026) played the template's 1 thread.
     query = f"""
         WITH result AS (
-            SELECT id, date, run, games, {tc_column}, elo, {ci_column}, engine, reference_engine,
+            SELECT id, date, run, games, {tc_column}, {threads_column}, elo, {ci_column}, engine, reference_engine,
                    candidate_net, reference_net,
                    (NOT COALESCE({flip_reference_sql}, 0)
                     AND COALESCE({flip_candidate_sql}, 0)) AS flipped
             FROM sprt
             WHERE {result_predicate}
         ), side AS (
-            SELECT id, date, run, games, tc, flipped, ci,
+            SELECT id, date, run, games, tc, threads, flipped, ci,
                    CASE WHEN flipped THEN -elo ELSE elo END AS elo,
                    CASE WHEN flipped THEN reference_engine ELSE engine END AS engine,
                    CASE WHEN flipped THEN engine ELSE reference_engine END AS reference_engine,
@@ -196,10 +201,10 @@ def sprt_score_report(
         )
         SELECT ROW_NUMBER() OVER (ORDER BY elo DESC) AS rank,
                elo, ci, engine AS candidate, candidate_net, reference_engine AS reference, reference_net,
-               tc, games, date, run
+               tc, threads, games, date, run
         FROM (
             SELECT *, ROW_NUMBER() OVER (
-                PARTITION BY {SPRT_GROUPS[group_by]}, tc
+                PARTITION BY {SPRT_GROUPS[group_by]}, tc, COALESCE(threads, 1)
                 ORDER BY date DESC, id DESC
             ) AS candidate_rank
             FROM side
