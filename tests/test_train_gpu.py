@@ -14,7 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from forge_lib import templates, workers  # noqa: E402
+from forge_lib import status, templates, workers  # noqa: E402
 from forge_lib.capacity import manifest_task_resources  # noqa: E402
 from forge_lib.status import status_summary  # noqa: E402
 
@@ -56,13 +56,49 @@ class TemplateTests(unittest.TestCase):
         tasks = manifest["tasks"]
         assert isinstance(tasks, list)
         self.assertEqual(1, len(tasks))
-        self.assertIn("tools/bullet/train all --build runs/enyo-29.5.1/build.resolved.json", tasks[0]["command"])
+        self.assertIn("BUILD=runs/enyo-29.5.1/build.resolved.json", tasks[0]["command"])
+        self.assertIn("--arch 'architecture.json'", tasks[0]["command"])
         self.assertNotIn("--force", tasks[0]["command"])  # a rerun resumes; it never starts over
+
+    def test_build_and_arch_files_are_parameters(self) -> None:
+        manifest = expand(["--training", "enyo-32.0.2", "--build", "runs/enyo-32.0.2/build.forge.json",
+                           "--arch", "runs/enyo-32.0.2/architecture.forge.json"])
+        command = manifest["tasks"][0]["command"]  # type: ignore[index]
+        self.assertIn("BUILD='runs/enyo-32.0.2/build.forge.json'", command)
+        self.assertIn("--arch 'runs/enyo-32.0.2/architecture.forge.json'", command)
 
     def test_threads_and_checkout_are_parameters(self) -> None:
         manifest = expand(["--training", "r", "--threads", "8", "--nnue-repo", "~/nnue"])
         self.assertEqual(8, manifest_task_resources(manifest)["threads"])
         self.assertEqual("~/nnue", manifest["work_dir"])
+
+
+class ProgressTests(unittest.TestCase):
+    CONFIG = json.loads(TEMPLATE.read_text(encoding="utf-8"))["task"]["progress"]
+
+    def parse(self, text: str) -> dict[str, object]:
+        data = status.parse_task_progress_text(text, self.CONFIG, eta_epoch=time.time())
+        assert data is not None
+        return data
+
+    def test_the_trainer_eta_is_used_in_either_format(self) -> None:
+        line = "superbatch 3235/3500 | 1100k pos/s | started: 21:56 | ETA: 11:33 (in 11h33m)\n"
+        self.assertEqual(41580.0, self.parse(line)["eta_s"])
+        line = "superbatch 3235/3500 | 1100k pos/s | started: 21:56 | ETA: 05:26 · in 7h30m\n"
+        self.assertEqual(27000.0, self.parse(line)["eta_s"])
+
+    def test_a_resumed_training_counts_only_its_own_progress(self) -> None:
+        text = "".join(f"superbatch {n}/3500 | 1100k pos/s | started: 21:56 | ETA: 21/12 09:04\n" for n in (3231, 3232, 3235))
+        data = self.parse(text)
+        self.assertEqual((3235, 3231), (data["done"], data["start"]))
+        inferred = status.infer_progress_rate(data, {"started_epoch": time.time() - 600})
+        assert inferred is not None
+        # 4 superbatches in 600 s, not 3235.
+        self.assertAlmostEqual(4 / 600, float(inferred["rate"]), places=4)
+
+    def test_no_rate_before_the_first_new_superbatch(self) -> None:
+        data = {"done": 3231, "start": 3231, "total": 3500}
+        self.assertNotIn("rate", status.infer_progress_rate(data, {"started_epoch": time.time() - 60}) or {})
 
 
 class LocalStopResumeTests(unittest.TestCase):

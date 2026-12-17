@@ -23,13 +23,21 @@
       "type": "int",
       "default": 20,
       "help": "CPU threads the trainer needs (trainer threads plus data readers); other runs keep the rest of the host"
+    },
+    "build": {
+      "default": "",
+      "help": "Build file relative to the checkout (default runs/TRAINING/build.resolved.json)"
+    },
+    "arch": {
+      "default": "architecture.json",
+      "help": "Architecture file relative to the checkout"
     }
   },
   "task": {
     "prefix": "train",
     "label": "train:{training}",
     "output": "{output_dir}/{task_name}.checkpoint",
-    "command": "set -euo pipefail; if [ ! -f runs/{training}/build.resolved.json ]; then echo 'missing runs/{training}/build.resolved.json' >&2; exit 2; fi; NNUE_LIVE_PROGRESS=0 tools/bullet/train all --build runs/{training}/build.resolved.json --arch architecture.json --defaults defaults.json; ls -d runs/{training}/checkpoints/*-[0-9]* | sort -V | tail -n 1 > {output}",
+    "command": "set -euo pipefail; BUILD='{build}'; [ -n \"$BUILD\" ] || BUILD=runs/{training}/build.resolved.json; if [ ! -f \"$BUILD\" ]; then echo \"missing $BUILD\" >&2; exit 2; fi; NNUE_LIVE_PROGRESS=0 tools/bullet/train all --build \"$BUILD\" --arch '{arch}' --defaults defaults.json; ls -d runs/{training}/checkpoints/*-[0-9]* | sort -V | tail -n 1 > {output}",
     "progress": {
       "unit": "superbatches",
       "log_regex": "superbatch\\s+(?P<done>\\d+)/(?P<total>\\d+)\\s+\\|\\s+(?P<kpos>[0-9.]+)k pos/s",
