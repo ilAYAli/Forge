@@ -2012,9 +2012,12 @@ _HTML = r"""<!DOCTYPE html>
       const overlay = llrSeries && llrSeries !== primary ? llrSeries : null;
       const bandName = primary.band_series || (graphSeriesName(primary) === 'elo' ? 'ci' : '');
       const bandSeries = bandName ? graphSeriesByName(allSeries, bandName) : null;
+      // A training graph shows its loss when the trainer logs one; a trainer
+      // that logs only its speed (kpos/s) shows that.
+      const hasLoss = Boolean(graphSeriesByName(allSeries, 'loss'));
       const genericSeries = !eloSeries && !llrSeries
         ? allSeries.filter(s => graphSeriesName(s.name) !== 'ci'
-          && (!isTrainingGraph || graphSeriesName(s.name) === 'loss'))
+          && (!isTrainingGraph || !hasLoss || graphSeriesName(s.name) === 'loss'))
         : [primary];
       const balanceSeries = graphSeriesByName(allSeries, 'balance');
       const rows = isSelfplayGraph && balanceSeries

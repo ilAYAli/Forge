@@ -1176,8 +1176,13 @@ def infer_progress_rate(
     elapsed = running_elapsed_seconds(running_payload)
     if elapsed is None:
         return progress_data
+    # Count only what this attempt did: a resumed task starts at "start".
+    start = progress_data.get("start")
+    progressed = done - start if isinstance(start, int) and 0 < start <= done else done
+    if progressed <= 0:
+        return progress_data
     inferred = dict(progress_data)
-    inferred["rate"] = done / elapsed
+    inferred["rate"] = progressed / elapsed
     inferred["text"] = progress_text(inferred)
     return inferred
 
@@ -5039,6 +5044,10 @@ def parse_task_progress_text(text: str, config: Any, *, eta_epoch: float) -> dic
                     cumulative_output += matched_output
                 if matched_done is not None:
                     previous_done = matched_done
+        # The first progress this attempt logged: a resumed task (a training
+        # continuing after its last checkpoint) starts far from 0.
+        start = next((value for _line, match in matched_lines
+                      if (value := parse_int(match.groupdict().get("done"))) is not None), None)
         for line, match in reversed(matched_lines):
             done = parse_int(match.groupdict().get("done"))
             if done is None:
@@ -5064,10 +5073,13 @@ def parse_task_progress_text(text: str, config: Any, *, eta_epoch: float) -> dic
                 data["output"] = output
             if rate is not None:
                 data["rate"] = rate
+            if start:
+                data["start"] = start
             # Bullet already computes a wall-clock ETA.  Its displayed rate
             # is positions/s, not this template's progress unit (superbatches),
             # so use the trainer ETA rather than deriving one from that rate.
-            trainer_eta = re.search(r"\bETA:\s+\S+\s+·\s+in\s+(\S+)", line)
+            # "ETA: 05:26 · in 7h30m" or "ETA: 05:26 (in 7h30m)".
+            trainer_eta = re.search(r"\bETA:\s+[^(·]*?(?:·\s+in|\(in)\s+([0-9dhms]+)", line)
             if trainer_eta is not None:
                 eta_s = parse_compact_duration(trainer_eta.group(1))
                 if eta_s is not None:
