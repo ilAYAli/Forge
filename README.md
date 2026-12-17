@@ -235,6 +235,20 @@ a resume or a retry never moves it to another host, where its checkpoints
 are not (`state/pins/` in the run folder records the host; remove that
 file to move a training on purpose).
 
+To continue a training on another GPU host in the same run:
+
+```sh
+forge move train-enyo-32.0.2-<timestamp> pwa-llm --wait --at-checkpoint
+```
+
+`move` stops the trainer (`--at-checkpoint`: after its next checkpoint),
+copies `runs/TRAINING` with only its newest checkpoint from the old host to
+the new one through the coordinator, points the run at the new host and
+resumes it; the trainer continues after the copied checkpoint. `--wait`
+first waits, in the background, until no other run has taken the new host,
+for example a training still running there (log: `move.log` in the run
+folder). The training data must already be on the new host.
+
 The run only trains. Run `./nnue train` afterwards for the gates, SPRT and
 result commit: it finds the training complete and goes straight on.
 

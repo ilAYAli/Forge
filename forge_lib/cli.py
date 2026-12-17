@@ -47,6 +47,7 @@ COMMON_COMMANDS = [
     "del",
     "stop",
     "resume",
+    "move",
     "worker",
     "status",
     "report",
@@ -877,6 +878,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     add_cloud_parser(sub)
 
+    from .move import add_move_parser
+
+    add_move_parser(sub)
+
 
     worker_del = worker_sub.add_parser(
         "del",
@@ -1150,6 +1155,10 @@ def main() -> int:
         if resolved != worker_value:
             argv[argv.index(worker_value)] = resolved
             args.worker = resolved
+    if getattr(args, "subcommand", None) == "move" and getattr(args, "host", None) == "self":
+        resolved = resolve_self_worker_spec("self")
+        argv[len(argv) - 1 - argv[::-1].index("self")] = resolved
+        args.host = resolved
     # --workers self (forge run, start, resume): this machine, resolved here for the same reason.
     for index, item in enumerate(argv):
         flag, equals, inline = item.partition("=")
