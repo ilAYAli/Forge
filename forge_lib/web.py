@@ -1461,15 +1461,33 @@ _HTML = r"""<!DOCTYPE html>
         : null;
     }
 
+    // The x-axis: a total N spans 0..N, "S:N" or {start: S, end: N} spans S..N.
+    function graphXRange(xTotal) {
+      let start = 0, end = xTotal;
+      if (xTotal && typeof xTotal === 'object') {
+        start = Number(xTotal.start) || 0;
+        end = xTotal.end;
+      } else if (String(xTotal ?? '').includes(':')) {
+        [start, end] = String(xTotal).split(':').map(Number);
+      }
+      end = Number(end);
+      return Number.isFinite(start) && Number.isFinite(end) && end > 0 ? {start, end} : null;
+    }
+
+    function graphXTotalAttr(xTotal) {
+      const range = graphXRange(xTotal);
+      if (!range) return '';
+      return range.start ? `${range.start}:${range.end}` : String(range.end);
+    }
+
     function graphScale(name, points, extras = [], w = GRAPH_W, h = GRAPH_H, xTotal = null) {
       const pad = 8;
       const xs = points.map(p => p.x);
       const ys = points.map(p => p.y);
       const dataMinX = Math.min(...xs), dataMaxX = Math.max(...xs);
-      const total = Number(xTotal);
-      const useTotal = Number.isFinite(total) && total > 0;
-      const minX = useTotal ? 0 : dataMinX;
-      const maxX = useTotal ? Math.max(total, dataMaxX) : dataMaxX;
+      const range = graphXRange(xTotal);
+      const minX = range ? Math.min(range.start, dataMinX) : dataMinX;
+      const maxX = range ? Math.max(range.end, dataMaxX) : dataMaxX;
       const [minY, maxY] = graphYDomain(name, ys, extras);
       return {
         x: maxX === minX
@@ -1524,10 +1542,9 @@ _HTML = r"""<!DOCTYPE html>
     function graphXAxisHtml(points, xTotal = null) {
       if (!points || points.length < 2) return '';
       const xs = points.map(point => point.x);
-      const minX = Number.isFinite(Number(xTotal)) && Number(xTotal) > 0 ? 0 : Math.min(...xs);
-      const maxX = Number.isFinite(Number(xTotal)) && Number(xTotal) > 0
-        ? Math.max(Number(xTotal), ...xs)
-        : Math.max(...xs);
+      const range = graphXRange(xTotal);
+      const minX = range ? Math.min(range.start, ...xs) : Math.min(...xs);
+      const maxX = range ? Math.max(range.end, ...xs) : Math.max(...xs);
       return [0, 0.25, 0.5, 0.75, 1].map(fraction =>
         `<span>${esc(fmtGraphNumber(minX + (maxX - minX) * fraction))}</span>`
       ).join('');
@@ -1630,8 +1647,7 @@ _HTML = r"""<!DOCTYPE html>
       const overlayPoints = graphDataPoints(el, 'data-overlay-points');
       const name = el.getAttribute('data-graph-name') || '';
       const xUnit = el.getAttribute('data-x-unit') || 'x';
-      const xTotalValue = Number(el.getAttribute('data-x-total'));
-      const xTotal = Number.isFinite(xTotalValue) && xTotalValue > 0 ? xTotalValue : null;
+      const xTotal = el.getAttribute('data-x-total') || null;
       const graphW = Number(el.getAttribute('data-graph-width')) || GRAPH_W;
       const graphH = Number(el.getAttribute('data-graph-height')) || GRAPH_H;
       const svg = el.closest('svg');
@@ -1694,8 +1710,7 @@ _HTML = r"""<!DOCTYPE html>
       const overlayPayload = attrEsc(JSON.stringify(overlayPoints));
       const overlayName = overlayPoints.length ? String(overlay.name || '') : '';
       const ciPayload = attrEsc(JSON.stringify(ci?.points || []));
-      const total = Number(xTotal);
-      const totalAttr = Number.isFinite(total) && total > 0 ? String(total) : '';
+      const totalAttr = graphXTotalAttr(xTotal);
       return `<g class="graph-crosshair">`
         + `<line class="graph-crosshair-line graph-crosshair-v" x1="0" y1="0" x2="0" y2="${h}"></line>`
         + `<line class="graph-crosshair-line graph-crosshair-h" x1="0" y1="0" x2="0" y2="0"></line>`
@@ -1715,8 +1730,7 @@ _HTML = r"""<!DOCTYPE html>
       const points = (primary.points || []).map(p => ({x: Number(p.x), y: Number(p.y)}));
       if (!points.length) return;
       const allY = series.flatMap(s => (s.points || []).map(p => Number(p.y))).filter(Number.isFinite);
-      const xTotalValue = Number(el.getAttribute('data-x-total'));
-      const xTotal = Number.isFinite(xTotalValue) && xTotalValue > 0 ? xTotalValue : null;
+      const xTotal = el.getAttribute('data-x-total') || null;
       const graphW = Number(el.getAttribute('data-graph-width')) || GRAPH_W;
       const graphH = Number(el.getAttribute('data-graph-height')) || GRAPH_H;
       const svg = el.closest('svg');
@@ -1806,8 +1820,7 @@ _HTML = r"""<!DOCTYPE html>
         points: s.points,
         rawPoints: s.rawPoints || s.points,
       }))));
-      const total = Number(xTotal);
-      const totalAttr = Number.isFinite(total) && total > 0 ? String(total) : '';
+      const totalAttr = graphXTotalAttr(xTotal);
       return `<g class="graph-crosshair">`
         + `<line class="graph-crosshair-line graph-crosshair-v" x1="0" y1="0" x2="0" y2="${h}"></line>`
         + `</g>`
@@ -1995,10 +2008,13 @@ _HTML = r"""<!DOCTYPE html>
       }
       const configuredTotal = graphXTotal(graph);
       const earlyStop = graphEarlyStop(run, allSeries, configuredTotal);
-      // A training resumed at superbatch 3231 of 3500 would sit at the far
-      // right of a 0..total axis: its axis spans the superbatches it logged.
+      // A training resumed at superbatch 3231 of 4000 would sit at the far
+      // right of a 0..4000 axis: its axis starts where this run started.
       const trainingKind = ['train', 'distributed-train'].includes(String(run?.kind || '').toLowerCase());
-      const xTotal = trainingKind ? null : (earlyStop?.observed || configuredTotal);
+      const trainingStart = Math.min(...allSeries.flatMap(s => s.rawPoints.map(point => point.x)));
+      const xTotal = trainingKind
+        ? (configuredTotal ? {start: Number.isFinite(trainingStart) ? trainingStart : 0, end: configuredTotal} : null)
+        : (earlyStop?.observed || configuredTotal);
       allSeries.forEach(s => {
         s.points = graphDisplayPoints(s, s.rawPoints);
       });

@@ -1432,7 +1432,7 @@ except SystemExit as exc:
         self.assertIn("const overlayPoints = overlay?.rawPoints || overlay?.points || []", web._HTML)
         self.assertIn("const ciValue = graphValueAt(graphDataPoints(el, 'data-ci-points'), rawBest.x)", web._HTML)
         self.assertIn("` ci=${fmtGraphNumber(ciValue)}`", web._HTML)
-        self.assertIn("const minX = useTotal ? 0 : dataMinX", web._HTML)
+        self.assertIn("const minX = range ? Math.min(range.start, dataMinX) : dataMinX", web._HTML)
         self.assertIn("function scaledLinePath", web._HTML)
         self.assertIn("path += ` L${p.x.toFixed(1)},${p.y.toFixed(1)}`", web._HTML)
         self.assertNotIn("function smoothScaledPath", web._HTML)

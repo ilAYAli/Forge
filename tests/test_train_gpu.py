@@ -100,6 +100,47 @@ class ProgressTests(unittest.TestCase):
         data = {"done": 3231, "start": 3231, "total": 3500}
         self.assertNotIn("rate", status.infer_progress_rate(data, {"started_epoch": time.time() - 60}) or {})
 
+    def test_the_graph_ends_where_the_training_ends(self) -> None:
+        manifest = expand(["--training", "enyo-29.5.1"])
+        task = manifest["tasks"][0]
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest["run_dir"] = tmp
+            log = status.task_log_path(manifest, task)
+            log.parent.mkdir(parents=True, exist_ok=True)
+            head = "batch_size=131072 start_superbatch=3231 end_superbatch=3500 lr_superbatches=4000\n"
+            lines = "".join(
+                f"superbatch \x1b[36m{n}\x1b[0m/\x1b[36m3500\x1b[0m | \x1b[36m1100\x1b[0mk pos/s | started: 21:56 | ETA: 05:26\n"
+                for n in range(3231, 3240)
+            )
+            log.write_text(head + lines, encoding="utf-8")
+            graph = status.task_log_progress_graph(manifest, task)
+            assert graph is not None
+            self.assertEqual(4000, graph["x_total"])
+            # Without the startup line, the segment's end is all the log gives.
+            log.write_text(lines, encoding="utf-8")
+            graph = status.task_log_progress_graph(manifest, task)
+            assert graph is not None
+            self.assertEqual(3500, graph["x_total"])
+
+    def test_the_web_axis_spans_a_start_and_an_end(self) -> None:
+        import forge_lib.web as web
+
+        start = web._HTML.index("    function graphXRange")
+        end = web._HTML.index("    function graphScale(", start)
+        probe = web._HTML[start:end] + """
+console.log(JSON.stringify([
+  graphXRange(4000), graphXRange({start: 3231, end: 4000}), graphXRange('3231:4000'),
+  graphXRange(null), graphXRange(''), graphXTotalAttr({start: 3231, end: 4000}), graphXTotalAttr(500),
+]));
+"""
+        result = subprocess.run(["node", "-e", probe], text=True, capture_output=True, check=False)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(
+            [{"start": 0, "end": 4000}, {"start": 3231, "end": 4000}, {"start": 3231, "end": 4000},
+             None, None, "3231:4000", "500"],
+            json.loads(result.stdout),
+        )
+
 
 class LocalStopResumeTests(unittest.TestCase):
     """A real run on the local worker, with a stand-in trainer."""

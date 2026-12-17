@@ -3727,7 +3727,30 @@ def task_log_progress_graph(manifest: dict[str, Any], task: dict[str, Any]) -> d
     if total := parse_int(config.get("total")):
         if total > 0:
             result["x_total"] = total
+    elif str(metadata.get("kind") or "").lower() == "train":
+        if total := training_log_end_superbatch(task_log_path(manifest, task), text):
+            result["x_total"] = total
     return result
+
+TRAINING_END_RE = re.compile(r"\blr_superbatches=(\d+)")
+TRAINING_SEGMENT_END_RE = re.compile(r"superbatch\s+\d+/(\d+)")
+
+def training_log_end_superbatch(path: Path, tail: str) -> int | None:
+    """The superbatch a training ends at, from its log.
+
+    A trainer that runs in segments logs each segment's end (3500 of 4000);
+    its startup line gives the training's end (lr_superbatches=4000).
+    """
+    try:
+        with path.open("rb") as file:
+            head = file.read(65536).decode("utf-8", errors="replace")
+    except OSError:
+        head = ""
+    text = ANSI_ESCAPE_RE.sub("", head + "\n" + tail)
+    ends = [int(value) for value in TRAINING_END_RE.findall(text)]
+    if not ends:
+        ends = [int(value) for value in TRAINING_SEGMENT_END_RE.findall(text)]
+    return max(ends) if ends and max(ends) > 0 else None
 
 def task_progress_graph_point_specs(manifest: dict[str, Any], task: dict[str, Any]) -> list[dict[str, Any]]:
     config = task.get("progress")
