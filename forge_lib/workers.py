@@ -4223,6 +4223,20 @@ def run_host_utilization(workers_path: Path, host: str) -> str | None:
             return str(record.get("utilization") or DEFAULT_UTILIZATION)
     return None
 
+def run_may_add_host(run_name: str, manifest_path: Path, host: str) -> bool:
+    """Whether a lifted limit may give ``host`` to ``run_name``.
+
+    A run that takes its hosts (a GPU training) stays on the hosts it was
+    started on, its own limits: its data and checkpoints are there.
+    """
+    from .holds import run_held_hosts
+
+    try:
+        manifest = read_json(manifest_path)
+    except (OSError, json.JSONDecodeError):
+        return True
+    return not manifest_takes_hosts(manifest) or host in run_held_hosts(run_name)
+
 def apply_hold_to_active_run(host: str, *, force: bool, lease_seconds: int, label: str, add_missing: bool,
                              run_name: str | None = None) -> int:
     """Re-resolve a host in the active runs so a new or released hold takes effect.
@@ -4240,10 +4254,13 @@ def apply_hold_to_active_run(host: str, *, force: bool, lease_seconds: int, labe
                 host, force=force, lease_seconds=lease_seconds, label=label, add_missing=add_missing, run_name=name,
             ))
         return returncode
-    _, _, workers_path = materialized_run_paths(run_dir_for_name(run_name), label=run_name)
+    _, manifest_path, workers_path = materialized_run_paths(run_dir_for_name(run_name), label=run_name)
     utilization = run_host_utilization(workers_path, host)
     if utilization is None and not add_missing:
         print(f"{label}: {host} is not in {run_name}")
+        return 0
+    if utilization is None and not run_may_add_host(run_name, manifest_path, host):
+        print(f"{label}: {host} is not one of {run_name}'s hosts")
         return 0
     if utilization is None:
         # A hold at 0 removed the host from the run, or the run started

@@ -95,10 +95,6 @@ class HoldAppliesToEveryActiveRunTests(unittest.TestCase):
         )
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ActiveRunOrderTests(unittest.TestCase):
     def test_the_active_run_that_finishes_first_is_on_top(self) -> None:
         etas = {"train-long": ["eta=9h42m"], "sprt-short": ["games=10/100", "eta=25m"], "sprt-new": []}
@@ -135,3 +131,39 @@ console.log(JSON.stringify(orderDashboardRuns([
         result = subprocess.run(["node", "-e", probe], text=True, capture_output=True, check=False)
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(["sprt-short", "train-long", "sprt-new", "done"], json.loads(result.stdout))
+
+
+class TakenHostsStayTests(unittest.TestCase):
+    def test_a_lifted_limit_gives_a_gpu_run_only_its_own_hosts(self) -> None:
+        def paths(run_dir: Path, label: str) -> tuple[str, Path, Path]:
+            return run_dir.name, run_dir / "manifest.json", run_dir / "workers.json"
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {"FORGE_RUNS_DIR": tmp}), \
+                mock.patch.object(workers, "active_local_run_names", return_value=["train-llm", "sprt"]), \
+                mock.patch.object(workers, "materialized_run_paths", side_effect=paths), \
+                mock.patch.object(workers, "run_host_utilization", return_value=None), \
+                mock.patch.object(workers, "load_workers", return_value=[{"host": "pwa-hak"}, {"host": "pwa-llm"}]), \
+                mock.patch("forge_lib.holds.run_held_hosts", side_effect=lambda run: ["pwa-llm"] if run == "train-llm" else []), \
+                mock.patch.object(workers.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run, \
+                contextlib.redirect_stdout(io.StringIO()) as stdout:
+            for name, resources in (("train-llm", {"threads": 20, "gpu": 1}), ("sprt", {"threads": 1})):
+                (Path(tmp) / name).mkdir()
+                (Path(tmp) / name / "manifest.json").write_text(json.dumps({"resources": resources, "tasks": []}))
+            for host in ("pwa-hak", "pwa-llm"):
+                workers.apply_hold_to_active_run(host, force=False, lease_seconds=60, label="worker set", add_missing=True)
+        commands = [call.args[0][2:6] for call in run.call_args_list]
+        # The training gets back pwa-llm, which it started on, never pwa-hak.
+        self.assertEqual(
+            [
+                ["worker", "set", "pwa-hak:100%", "sprt"],
+                ["worker", "set", "pwa-llm:100%", "train-llm"],
+                ["worker", "set", "pwa-llm:100%", "sprt"],
+            ],
+            commands,
+        )
+        self.assertIn("worker set: pwa-hak is not one of train-llm's hosts", stdout.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
