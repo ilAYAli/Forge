@@ -786,6 +786,20 @@ def worker_deploy_launching(summary: dict[str, Any]) -> bool:
     )
 
 
+def run_has_no_hosts(manifest_path: Path) -> bool:
+    """Whether a run's workers snapshot has no host left.
+
+    Holds at 0 (a host taken by another run, or paused) remove a host from
+    the snapshot.  With none left there is nothing to redeploy: the run's
+    limit follower adds a host back when its hold ends.
+    """
+    try:
+        workers = read_json(manifest_path.parent / "workers.json").get("workers")
+    except (OSError, SystemExit, TypeError, ValueError, AttributeError):
+        return False
+    return not any(configured_worker_slots(worker) > 0 for worker in (workers or []) if isinstance(worker, dict))
+
+
 def missing_worker_specs(manifest_path: Path, summary: dict[str, Any]) -> list[str]:
     workers_path = manifest_path.parent / "workers.json"
     if not workers_path.is_file():
@@ -5959,6 +5973,7 @@ def _cmd_wait(args: argparse.Namespace) -> int:
     worker_redeploy_at: dict[str, float] = {}
     worker_redeploy_history: dict[str, list[float]] = {}
     worker_redeploy_given_up: set[str] = set()
+    waiting_for_held_hosts = False
 
     def deleted() -> int:
         print(f"run deleted while waiting: {manifest_path.parent.name}", file=sys.stderr)
@@ -6139,7 +6154,10 @@ def _cmd_wait(args: argparse.Namespace) -> int:
             # A worker between two tasks holds no claim but is still alive;
             # redeploying then starts a second setup beside it.
             and not live_worker_processes(manifest, pending=counts["pending"])
+            # Holds took every host: nothing to redeploy until one ends.
+            and not run_has_no_hosts(manifest_path)
         ):
+            waiting_for_held_hosts = False
             run_name = manifest_path.parent.name
             print(f"wait: no active workers with {counts['pending']} pending task(s); redeploying {run_name}", flush=True)
             result = subprocess.run(
@@ -6150,6 +6168,10 @@ def _cmd_wait(args: argparse.Namespace) -> int:
             if result.returncode != 0:
                 print(f"wait: auto-redeploy failed for {run_name}", file=sys.stderr)
                 return finish("run_fail", "failed", 1, manifest)
+        elif active == 0 and counts["pending"] > 0 and run_has_no_hosts(manifest_path):
+            if not waiting_for_held_hosts:
+                print("wait: no host left in this run; waiting for a host limit to end", flush=True)
+                waiting_for_held_hosts = True
         elif counts["pending"] > 0 and not stop_requested(manifest) and not worker_deploy_launching(summary):
             attempt_epoch = time.monotonic()
             for spec in missing_worker_specs(manifest_path, summary):

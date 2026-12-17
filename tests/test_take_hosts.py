@@ -18,7 +18,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from forge_lib import capacity, holds, templates, workers  # noqa: E402
-from forge_lib.status import status_summary  # noqa: E402
+from forge_lib.status import run_has_no_hosts, status_summary  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -137,7 +137,7 @@ class TakeAndGiveBackTests(HoldsTestCase):
         with mock.patch.object(workers, "active_local_run_names", return_value=["train", "sprt-a"]), \
                 mock.patch.object(workers, "apply_hold_to_active_run", return_value=0) as follow, \
                 contextlib.redirect_stdout(io.StringIO()) as stdout:
-            workers.take_run_hosts("train", ["pwa-5090"], lease_seconds=60, label="start")
+            workers.take_run_hosts("train", {"pwa-5090": "0"}, lease_seconds=60, label="start")
         self.assertEqual(["pwa-5090"], holds.run_held_hosts("train"))
         self.assertEqual("0", holds.host_hold_limit("pwa-5090"))
         follow.assert_called_once_with("pwa-5090", force=True, lease_seconds=60, label="start",
@@ -179,6 +179,68 @@ class TakeAndGiveBackTests(HoldsTestCase):
         self.assertEqual([None], seen)
 
 
+class GpuTests(HoldsTestCase):
+    GPU_TASK = {"timing": "fixed", "threads": 4, "memory_mb": 0, "gpu": 1}
+
+    def test_gpu_resource_is_evaluated(self) -> None:
+        self.assertEqual(self.GPU_TASK, capacity.evaluate_resources({"threads": "{loaders}", "gpu": 1},
+                                                                    {"loaders": 4}, label="train"))
+        self.assertNotIn("gpu", capacity.evaluate_resources({"threads": 2}, {}, label="sprt"))
+        with self.assertRaisesRegex(SystemExit, "resources.gpu must be 0 or 1"):
+            capacity.evaluate_resources({"gpu": 2}, {}, label="train")
+        self.assertEqual("fixed x4 thread(s), 1 GPU", capacity.format_task_resources(self.GPU_TASK))
+
+    def test_a_gpu_task_runs_once_per_gpu_host(self) -> None:
+        records = [
+            {"host": "pwa-5090", "resources": ["cpu", "gpu"]},
+            {"host": "pwa-wrk", "resources": ["cpu"]},
+            {"host": "pwa-mbp"},
+        ]
+        with mock.patch.object(capacity, "probe_worker_hardware", return_value=HARDWARE), \
+                contextlib.redirect_stderr(io.StringIO()) as stderr:
+            resolved = capacity.resolve_worker_records(records, self.GPU_TASK, force=True)
+        self.assertEqual([("pwa-5090", 1)], [(record["host"], record["slots"]) for record in resolved])
+        self.assertIn("capacity: pwa-wrk has no gpu in its resources; excluded", stderr.getvalue())
+        self.assertIn("one GPU task per host", stderr.getvalue())
+
+    def test_a_gpu_run_takes_its_hosts(self) -> None:
+        self.assertTrue(workers.manifest_takes_hosts({"resources": {"gpu": 1}}))
+        self.assertTrue(workers.manifest_takes_hosts({"take_hosts": True}))
+        self.assertFalse(workers.manifest_takes_hosts({"resources": {"threads": 4}}))
+
+    def test_a_gpu_run_leaves_the_other_runs_the_threads_it_does_not_use(self) -> None:
+        record = {"host": "pwa-5090", "slots": 1, "capacity": {"hardware": {"threads": 32}}}
+        unknown = {"host": "pwa-hak", "slots": 1, "capacity": {"hardware": {}}}
+        gpu_manifest = {"resources": {"threads": 6, "gpu": 1}}
+        self.assertEqual({"pwa-5090": "26", "pwa-hak": "0"}, workers.taken_host_limits(gpu_manifest, [record, unknown]))
+        # take_hosts takes the whole host, GPU or not.
+        self.assertEqual({"pwa-5090": "0"},
+                         workers.taken_host_limits({**gpu_manifest, "take_hosts": True}, [record]))
+
+    def test_the_other_runs_keep_the_rest_of_the_host(self) -> None:
+        holds.set_hold("pwa-5090", "26", reason="taken by train", seconds=900, owner=holds.run_owner("train"))
+        sprt_task = {"timing": "fixed", "threads": 2, "memory_mb": 0}
+        records = [{"host": "pwa-5090", "resources": ["cpu", "gpu"], "utilization": "100%"}]
+        with mock.patch.object(capacity, "probe_worker_hardware", return_value=HARDWARE), \
+                contextlib.redirect_stderr(io.StringIO()):
+            with holds.resolving_for_run("sprt"):
+                sprt = capacity.resolve_worker_records(records, sprt_task, force=True)
+            with holds.resolving_for_run("train"):
+                train = capacity.resolve_worker_records(records, self.GPU_TASK, force=True)
+        self.assertEqual([13], [record["slots"] for record in sprt])
+        self.assertEqual([1], [record["slots"] for record in train])
+
+
+class NoHostsLeftTests(unittest.TestCase):
+    def test_a_run_whose_hosts_were_all_taken_has_none_left(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / "manifest.json"
+            self.assertFalse(run_has_no_hosts(manifest))  # no snapshot: not ours to judge
+            for hosts, expected in (([], True), ([{"host": "a", "slots": 0}], True), ([{"host": "a", "slots": 2}], False)):
+                workers.write_json(Path(tmp) / "workers.json", {"schema": "forge.workers.v1", "workers": hosts})
+                self.assertEqual(expected, run_has_no_hosts(manifest), hosts)
+
+
 class TemplateTests(unittest.TestCase):
     def expand(self, take_hosts: object) -> dict[str, object]:
         template: dict[str, object] = {
@@ -211,100 +273,133 @@ def holds_in(runs: Path) -> list[str]:
 
 
 class LocalTakeTests(unittest.TestCase):
-    """Real runs on the local worker: the run that takes the host starts at once."""
+    """Real runs on the local worker."""
+
+    def setUp(self) -> None:
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.root = Path(self.dir.name)
+        self.runs = self.root / "runs"
+        self.cache = self.root / "worker-cache"
+        self.env = {
+            **os.environ,
+            "FORGE_RUNS_DIR": str(self.runs),
+            "FORGE_CONFIG": str(self.root / "config.yml"),
+            "FORGE_CACHE_DIR": str(self.root / "cache"),
+            "FORGE_COORDINATOR_RUNS": "",
+            "FORGE_COORDINATOR_HOST": "",
+            "FORGE_DISABLE_COORDINATOR_DISPATCH": "1",
+            "FORGE_WORKERS": "",
+            "FORGE_NOTIFY_COMMAND": "",
+        }
+        self.addCleanup(self.stop_everything)
+
+    def stop_everything(self) -> None:
+        subprocess.run([sys.executable, str(ROOT / "forge.py"), "stop", "--all", "--force"],
+                       cwd=ROOT, env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+        for pid_file in self.cache.glob("**/*.pid"):
+            try:
+                os.killpg(int(pid_file.read_text(encoding="utf-8").splitlines()[0]), signal.SIGKILL)
+            except (OSError, ValueError, IndexError):
+                pass
+        for monitor_file in self.runs.glob("*/**/*-monitor.json"):
+            try:
+                os.killpg(int(workers.read_json(monitor_file)["pid"]), signal.SIGKILL)
+            except (OSError, SystemExit, TypeError, ValueError, KeyError):
+                pass
+
+    def workers_file(self, utilization: str, *, gpu: bool = False) -> Path:
+        """The pool (the coordinator's default workers file, which hosts rejoin from) and the run's --workers."""
+        path = self.root / f"workers-{utilization}.json"
+        self.write_workers(self.root / "workers.json", utilization, gpu=gpu)
+        self.write_workers(path, utilization, gpu=gpu)
+        return path
+
+    def write_workers(self, path: Path, utilization: str, *, gpu: bool) -> None:
+        workers.write_json(path, {
+            "schema": "forge.workers.v1",
+            "workers": [{
+                "host": "localhost", "profile": "localhost", "local": True,
+                "cache_dir": str(self.cache), "python": sys.executable, "utilization": utilization,
+                **({"resources": ["cpu", "gpu"]} if gpu else {}),
+            }],
+        })
+
+    def manifest(self, name: str, command: str, *, tasks: int = 1, **extra: object) -> Path:
+        path = self.root / f"{name}.json"
+        path.write_text(json.dumps({
+            "schema": "forge.task.v1",
+            "name": name,
+            "work_dir": str(self.root),
+            "requirements": {"python_min": "3.11", "git_min": "2.38"},
+            "tasks": [{"id": f"task_{index:04d}", "index": index, "command": command, "outputs": []}
+                      for index in range(tasks)],
+            **extra,
+        }), encoding="utf-8")
+        return path
+
+    def start(self, manifest: Path, workers_file: Path) -> subprocess.CompletedProcess[str]:
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "forge.py"), "start", str(manifest), "--workers", str(workers_file),
+             "--jobs", "1"],
+            cwd=ROOT, env=self.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120,
+        )
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        return result
+
+    def logs(self) -> str:
+        return "\n".join(f"--- {path.relative_to(self.runs)}\n{path.read_text(encoding='utf-8')}"
+                         for path in sorted(self.runs.glob("*/*.log")))
+
+    def counts(self, name: str) -> dict[str, int]:
+        manifest = workers.load_manifest(self.runs / name / "manifest.json")
+        return status_summary(manifest, lease_seconds=600)["counts"]
+
+    def wait_for(self, name: str, field: str, value: int, seconds: float) -> dict[str, int]:
+        deadline = time.monotonic() + seconds
+        counts = self.counts(name)
+        while counts[field] != value and time.monotonic() < deadline:
+            time.sleep(0.2)
+            counts = self.counts(name)
+        return counts
 
     def test_run_that_takes_the_host_preempts_the_fleet_run(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            runs = root / "runs"
-            cache = root / "worker-cache"
-            workers_file = root / "workers.json"
-            workers.write_json(workers_file, {
-                "schema": "forge.workers.v1",
-                "workers": [{
-                    "host": "localhost", "profile": "localhost", "local": True,
-                    "cache_dir": str(cache), "python": sys.executable, "utilization": "1",
-                }],
-            })
+        self.start(self.manifest("fleet", "sleep 60"), self.workers_file("1"))
+        self.assertEqual(1, self.wait_for("fleet", "running", 1, 15)["running"])
 
-            def write_manifest(name: str, command: str, **extra: object) -> Path:
-                path = root / f"{name}.json"
-                path.write_text(json.dumps({
-                    "schema": "forge.task.v1",
-                    "name": name,
-                    "work_dir": str(root),
-                    "requirements": {"python_min": "3.11", "git_min": "2.38"},
-                    "tasks": [{"id": "task_0000", "index": 0, "command": command, "outputs": []}],
-                    **extra,
-                }), encoding="utf-8")
-                return path
+        train = self.start(self.manifest("train", "true", take_hosts=True), self.workers_file("1"))
+        self.assertNotIn("queued train", train.stdout)
+        self.assertIn("train takes localhost from fleet", train.stdout)
 
-            env = {
-                **os.environ,
-                "FORGE_RUNS_DIR": str(runs),
-                "FORGE_CONFIG": str(root / "config.yml"),
-                "FORGE_CACHE_DIR": str(root / "cache"),
-                "FORGE_COORDINATOR_RUNS": "",
-                "FORGE_COORDINATOR_HOST": "",
-                "FORGE_DISABLE_COORDINATOR_DISPATCH": "1",
-                "FORGE_WORKERS": "",
-                "FORGE_NOTIFY_COMMAND": "",
-            }
+        self.assertEqual(1, self.wait_for("train", "done", 1, 30)["done"], train.stdout + train.stderr)
+        # The fleet run gave the host up: its task went back to its queue.
+        fleet_counts = self.counts("fleet")
+        self.assertEqual((0, 1), (fleet_counts["running"], fleet_counts["pending"]), fleet_counts)
+        # Once the run that took it is done, the fleet run gets the host back.
+        self.assertEqual(1, self.wait_for("fleet", "running", 1, 60)["running"], self.logs())
+        self.assertEqual([], holds_in(self.runs))
+        wait_log = (self.runs / "train" / "wait.log").read_text(encoding="utf-8")
+        self.assertIn("wait: train gives back localhost", wait_log)
+        # Without hosts the fleet run waited; it did not try to redeploy and fail.
+        self.assertNotIn("auto-redeploy failed", (self.runs / "fleet" / "wait.log").read_text(encoding="utf-8"))
 
-            def start(path: Path) -> subprocess.CompletedProcess[str]:
-                return subprocess.run(
-                    [sys.executable, str(ROOT / "forge.py"), "start", str(path), "--workers", str(workers_file),
-                     "--jobs", "1"],
-                    cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120,
-                )
+    def test_gpu_run_leaves_the_fleet_run_the_rest_of_the_host(self) -> None:
+        threads = int((capacity.local_hardware() or {}).get("threads") or 0)
+        if threads < 4:
+            self.skipTest("needs a host with at least 4 hardware threads")
+        self.start(self.manifest("fleet", "sleep 120", tasks=4), self.workers_file("4"))
+        self.assertEqual(4, self.wait_for("fleet", "running", 4, 20)["running"])
 
-            def counts(name: str) -> dict[str, int]:
-                manifest = workers.load_manifest(runs / name / "manifest.json")
-                return status_summary(manifest, lease_seconds=600)["counts"]
-
-            try:
-                fleet = start(write_manifest("fleet", "sleep 60"))
-                self.assertEqual(0, fleet.returncode, fleet.stdout + fleet.stderr)
-                deadline = time.monotonic() + 15
-                while counts("fleet")["running"] == 0 and time.monotonic() < deadline:
-                    time.sleep(0.1)
-                self.assertEqual(1, counts("fleet")["running"])
-
-                train = start(write_manifest("train", "true", take_hosts=True))
-                self.assertEqual(0, train.returncode, train.stdout + train.stderr)
-                self.assertNotIn("queued train", train.stdout)
-                self.assertIn("train takes localhost from fleet", train.stdout)
-
-                deadline = time.monotonic() + 30
-                while counts("train")["done"] == 0 and time.monotonic() < deadline:
-                    time.sleep(0.1)
-                self.assertEqual(1, counts("train")["done"], train.stdout + train.stderr)
-                # The fleet run gave the host up: its task went back to its queue.
-                fleet_counts = counts("fleet")
-                self.assertEqual(0, fleet_counts["running"], fleet_counts)
-                self.assertEqual(1, fleet_counts["pending"], fleet_counts)
-                # Once the run that took it is done, the fleet run gets the host back.
-                deadline = time.monotonic() + 60
-                while counts("fleet")["running"] == 0 and time.monotonic() < deadline:
-                    time.sleep(0.2)
-                self.assertEqual(1, counts("fleet")["running"], (runs / "fleet" / "wait.log").read_text()
-                                 if (runs / "fleet" / "wait.log").exists() else "no wait.log")
-                self.assertEqual([], holds_in(runs))
-                wait_log = (runs / "train" / "wait.log").read_text(encoding="utf-8")
-                self.assertIn("wait: train gives back localhost", wait_log)
-            finally:
-                subprocess.run([sys.executable, str(ROOT / "forge.py"), "stop", "--all", "--force"],
-                               cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
-                for pid_file in cache.glob("**/*.pid"):
-                    try:
-                        os.killpg(int(pid_file.read_text(encoding="utf-8").splitlines()[0]), signal.SIGKILL)
-                    except (OSError, ValueError, IndexError):
-                        pass
-                for monitor_file in runs.glob("*/**/*-monitor.json"):
-                    try:
-                        os.killpg(int(workers.read_json(monitor_file)["pid"]), signal.SIGKILL)
-                    except (OSError, SystemExit, TypeError, ValueError, KeyError):
-                        pass
+        # The GPU run uses all but 2 threads: the fleet run keeps 2 tasks.
+        train = self.start(
+            self.manifest("train", "sleep 5", resources={"threads": threads - 2, "gpu": 1}),
+            self.workers_file("100%", gpu=True),
+        )
+        self.assertNotIn("queued train", train.stdout)
+        self.assertIn("train takes localhost (others keep 2 threads) from fleet", train.stdout)
+        self.assertEqual(1, self.wait_for("train", "running", 1, 20)["running"], train.stdout + train.stderr)
+        fleet_counts = self.wait_for("fleet", "running", 2, 20)
+        self.assertEqual((2, 2), (fleet_counts["running"], fleet_counts["pending"]), fleet_counts)
 
 
 if __name__ == "__main__":

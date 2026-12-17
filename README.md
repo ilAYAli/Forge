@@ -571,6 +571,10 @@ Each manifest declares what one task costs:
 - `timing: "fixed"` (labeling, datagen, fixed-node selfplay): every engine
   thread costs one hardware thread. `"timed_unless": ["nodes", "depth"]`
   treats the task as fixed when either limit is set.
+- `"gpu": 1` marks a task that needs a GPU: it runs only on workers whose
+  `resources` list `gpu`, one task per host. Such a run takes its hosts (see
+  [Start Work](#start-work)) but only what it uses: the other runs keep the host's
+  remaining threads.
 - `threads` and `memory_mb` are arithmetic expressions over the manifest's
   variables (`+ - * / //` and parentheses only). A manifest without
   `resources` costs one fixed thread and declares no memory.

@@ -111,8 +111,13 @@ run skips the fleet queue (`queue_blockers_for_run`: runs that take hosts and
 runs that do not never block each other; two that take hosts block each other
 only when their `workers.json` snapshots share a host).
 
-At launch `run_deploy` calls `take_run_hosts`: a hold at 0 owned by
-`run:<run>` on each host (lease `TAKE_HOSTS_LEASE_SECONDS`), then
+A run whose task resources declare `"gpu": 1` takes its hosts too
+(`manifest_takes_hosts`); `resolve_worker_records` keeps only workers with
+`gpu` in their `resources` and gives each one slot.
+
+At launch `run_deploy` calls `take_run_hosts` with `taken_host_limits`: a hold
+owned by `run:<run>` on each host (lease `TAKE_HOSTS_LEASE_SECONDS`) at 0 for
+`take_hosts`, or at the host's threads minus the GPU task's threads, then
 `worker set host:N OTHER --force` for every other active run. The run's
 `LimitFollower` renews the lease each monitor round. `release_run_hosts` ends
 the holds when the run finishes (`cmd_wait`'s `finish`) or is stopped
@@ -123,3 +128,7 @@ A run is never limited by its own hold: inside `holds.resolving_for_run(run)`
 every hold lookup leaves that run's holds out. It wraps materializing the run,
 `worker set HOST RUN`, the missing-worker check and the run's `LimitFollower`;
 new code that resolves hosts for a known run must use it too.
+
+A run left with no host (every one held at 0) is not redeployed by its wait
+monitor (`run_has_no_hosts`): it waits for its `LimitFollower` to add a host
+back when a hold ends.

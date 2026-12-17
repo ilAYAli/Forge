@@ -1869,8 +1869,44 @@ TAKE_HOSTS_LEASE_SECONDS = 900
 
 
 def manifest_takes_hosts(manifest: Any) -> bool:
-    """Whether a run takes its hosts from other runs instead of waiting in the queue."""
-    return isinstance(manifest, dict) and bool(manifest.get("take_hosts"))
+    """Whether a run takes its hosts from other runs instead of waiting in the queue.
+
+    A run whose tasks need a GPU always does: the GPU is the host's only one.
+    """
+    if not isinstance(manifest, dict):
+        return False
+    if manifest.get("take_hosts"):
+        return True
+    from .capacity import task_needs_gpu
+
+    try:
+        return task_needs_gpu(manifest_task_resources(manifest))
+    except SystemExit:
+        return False
+
+
+def taken_host_limits(manifest: dict[str, Any], records: list[dict[str, Any]]) -> dict[str, str]:
+    """What a run that takes its hosts leaves the other runs on each host.
+
+    ``take_hosts`` takes the whole host (0).  A GPU run takes the GPU and the
+    threads its task needs; the other runs keep the rest of the host.
+    """
+    from .capacity import task_needs_gpu
+
+    resources = manifest_task_resources(manifest)
+    limits: dict[str, str] = {}
+    for record in records:
+        host = worker_host(record)
+        if manifest.get("take_hosts") or not task_needs_gpu(resources):
+            limits[host] = "0"
+            continue
+        capacity = record.get("capacity") if isinstance(record.get("capacity"), dict) else {}
+        hardware = capacity.get("hardware") if isinstance(capacity.get("hardware"), dict) else {}
+        threads = int(hardware.get("threads") or 0)
+        used = worker_record_slots(record) * int(resources.get("threads") or 1)
+        # Unknown hardware: take the whole host rather than guess.
+        limits[host] = str(max(0, threads - used)) if threads else "0"
+    return limits
 
 
 def summary_takes_hosts(summary: dict[str, Any]) -> bool:
@@ -1928,8 +1964,10 @@ def queue_blockers_for_run(
             blockers.append(summary)
     return blockers
 
-def take_run_hosts(run_name: str, hosts: list[str], *, lease_seconds: int, label: str) -> None:
-    """Hold ``hosts`` at 0 for every other run, and make the active ones give them up now.
+def take_run_hosts(run_name: str, limits: dict[str, str], *, lease_seconds: int, label: str) -> None:
+    """Hold each host at its limit for every other run, and make the active ones follow now.
+
+    ``limits`` maps each host to what the other runs keep there (0: nothing).
 
     Tasks of other runs on those hosts are stopped and returned to their
     queue (as ``worker set host:0 --force`` does); a resumable task keeps
@@ -1937,11 +1975,12 @@ def take_run_hosts(run_name: str, hosts: list[str], *, lease_seconds: int, label
     """
     from .holds import run_owner, set_hold
 
-    for host in hosts:
-        set_hold(host, "0", reason=f"taken by {run_name}", seconds=TAKE_HOSTS_LEASE_SECONDS, owner=run_owner(run_name))
+    for host, limit in limits.items():
+        set_hold(host, limit, reason=f"taken by {run_name}", seconds=TAKE_HOSTS_LEASE_SECONDS, owner=run_owner(run_name))
     others = [name for name in active_local_run_names(lease_seconds=lease_seconds) if name != run_name]
-    for host in hosts:
-        print(f"{label}: {run_name} takes {host}" + (f" from {', '.join(others)}" if others else ""), flush=True)
+    for host, limit in limits.items():
+        what = host if limit in {"0", "0%"} else f"{host} (others keep {limit} threads)"
+        print(f"{label}: {run_name} takes {what}" + (f" from {', '.join(others)}" if others else ""), flush=True)
         for other in others:
             apply_hold_to_active_run(host, force=True, lease_seconds=lease_seconds, label=label,
                                      add_missing=False, run_name=other)
@@ -2564,7 +2603,9 @@ def run_deploy(args: argparse.Namespace) -> int:
             )
         manifest = load_manifest(manifest_path)
         takes_hosts = manifest_takes_hosts(manifest) and not attach_existing
-        taken_hosts = sorted({worker_host(worker) for worker in load_workers(workers_path)}) if takes_hosts else []
+        taken_hosts = taken_host_limits(
+            manifest, worker_records_from_payload(read_json(workers_path), label=str(workers_path), allow_empty=True),
+        ) if takes_hosts else {}
         if takes_hosts:
             blockers = queue_blockers_for_run(run_name, summaries, takes_hosts=True, hosts=set(taken_hosts))
         command = queue_resume_command(args, run_name)

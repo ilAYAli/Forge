@@ -196,7 +196,23 @@ def evaluate_resources(spec: Any, values: dict[str, Any], *, label: str) -> dict
         timing = TIMING_FIXED if limited else TIMING_TIMED
     threads = evaluate_resource_expression(spec.get("threads", 1), values, label=f"{label}.threads")
     memory_mb = evaluate_resource_expression(spec.get("memory_mb", 0), values, label=f"{label}.memory_mb")
-    return {"timing": timing, "threads": max(1, threads), "memory_mb": memory_mb}
+    resources = {"timing": timing, "threads": max(1, threads), "memory_mb": memory_mb}
+    # "gpu": 1 is a task that needs a host's GPU: one such task per GPU host.
+    gpu = evaluate_resource_expression(spec.get("gpu", 0), values, label=f"{label}.gpu")
+    if gpu > 1:
+        raise SystemExit(f"{label}: resources.gpu must be 0 or 1 (a host has one GPU)")
+    if gpu:
+        resources["gpu"] = 1
+    return resources
+
+
+def task_needs_gpu(resources: dict[str, Any]) -> bool:
+    return bool(resources.get("gpu"))
+
+
+def record_has_gpu(record: dict[str, Any]) -> bool:
+    raw = record.get("resources", ["cpu"])
+    return isinstance(raw, list) and any(str(item).strip().lower() == "gpu" for item in raw)
 
 
 def manifest_task_resources(manifest: dict[str, Any]) -> dict[str, Any]:
@@ -214,6 +230,8 @@ def format_task_resources(resources: dict[str, Any]) -> str:
     memory = int(resources.get("memory_mb") or 0)
     if memory:
         text += f", {memory} MiB"
+    if task_needs_gpu(resources):
+        text += ", 1 GPU"
     return text
 
 
@@ -519,6 +537,10 @@ def resolve_worker_records(
             warn_legacy_worker_slots(host)
         utilization = record_utilization(record)
         record["utilization"] = utilization
+        if task_needs_gpu(resources) and not record_has_gpu(record):
+            if not quiet:
+                print(f"capacity: {host} has no gpu in its resources; excluded", file=sys.stderr)
+            continue
         hold = host_hold_limit(host)
         if utilization_is_zero(utilization) or (hold is not None and utilization_is_zero(hold)):
             if not quiet:
@@ -548,6 +570,9 @@ def resolve_worker_records(
                 key: hardware.get(key)
                 for key in ("os", "threads", "cores", "perf_cores", "memory_mb")
             }
+        if task_needs_gpu(resources) and slots > 1:
+            slots = 1
+            notes = [*notes, "one GPU task per host"]
         record["slots"] = slots
         record["capacity"] = {
             "hardware": hardware_summary,
