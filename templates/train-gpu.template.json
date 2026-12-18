@@ -2,7 +2,7 @@
   "schema": "forge.template.v1",
   "name": "train-gpu",
   "kind": "train",
-  "description": "Train one NNUE run on one GPU host; stop and resume continue from its last checkpoint",
+  "description": "Bullet training of {training} on one GPU host (runs/{training} in {nnue_repo}); a stop, resume or forge move continues from its newest checkpoint",
   "resources": {
     "timing": "fixed",
     "threads": "{threads}",
