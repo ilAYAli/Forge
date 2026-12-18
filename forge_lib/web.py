@@ -992,9 +992,14 @@ _HTML = r"""<!DOCTYPE html>
       const d=Math.floor(s/86400),h=Math.floor((s%86400)/3600); return `${d}d${String(h).padStart(2,'0')}h`;
     }
 
-    function fmtCompletionTime(remainingS) {
-      return new Date(Date.now() + remainingS * 1000)
-        .toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false});
+    // When a run ends: "16:58" today, "tomorrow 03:10" within a day, "Sun 20 Dec 16:58" further out.
+    function fmtCompletionTime(remainingS, now = Date.now()) {
+      const end = new Date(now + remainingS * 1000);
+      const hm = end.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', hour12: false});
+      if (end.toDateString() === new Date(now).toDateString()) return hm;
+      if (remainingS < 86400) return `tomorrow ${hm}`;
+      const day = end.toLocaleDateString([], {weekday: 'short', day: 'numeric', month: 'short'}).replace(/,/g, '');
+      return `${day} ${hm}`;
     }
 
     function fmtRunEta(remainingS) {
