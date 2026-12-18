@@ -336,11 +336,10 @@ _HTML = r"""<!DOCTYPE html>
 
     .empty { color: var(--dim); padding: 10px 0; font-size: 13px; }
 
-    /* host limits: one row per group of hosts with the same limit */
+    /* worker limits: one row per group of workers with the same limit */
     .limits { border: 1px solid rgba(212,168,34,.35); border-radius: 7px; background: #17150f;
               padding: 6px 12px 4px; font-size: 13px; }
-    .limits-title { color: var(--yel); font-size: 11px; font-weight: 700; letter-spacing: .08em;
-                    text-transform: uppercase; margin-bottom: 2px; }
+    .limits-title { color: var(--yel); font-size: 12px; font-weight: 600; margin-bottom: 2px; }
     .limit-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 5px 0; }
     .limit-row + .limit-row { border-top: 1px solid #2a2618; }
     .limit-hosts { display: inline-flex; gap: 4px; flex-wrap: wrap; }
@@ -2699,7 +2698,7 @@ _HTML = r"""<!DOCTYPE html>
         : (texts || []).map(text => `<div class="limit-row"><span class="limit-reason">${esc(text)}</span></div>`).join('');
       if (!body) return '';
       const count = Array.isArray(rows) && rows.length ? rows.length : (texts || []).length;
-      return `<div class="limits"><div class="limits-title">host limit${count === 1 ? '' : 's'}</div>${body}</div>`;
+      return `<div class="limits"><div class="limits-title">worker limit${count === 1 ? '' : 's'}</div>${body}</div>`;
     }
 
     function renderDashboard() {

@@ -55,7 +55,7 @@ class HostLimitsHtmlTests(unittest.TestCase):
         self.assertIn(f"since {time.strftime('%H:%M', time.localtime(now - 600))} by pwa-llm", html)
         self.assertIn("(14m)", html)
         self.assertIn('class="limit-time"', html)
-        self.assertIn(">host limit<", html)
+        self.assertIn(">worker limit<", html)
 
     def test_a_manual_limit_without_an_end_has_no_bar(self) -> None:
         html = self.render([{"hosts": ["pwa-mbp"], "limit": "6", "limit_text": "limited to 6 threads",
