@@ -1244,9 +1244,28 @@ _HTML = r"""<!DOCTYPE html>
     const GRAPH_W = 720;
     const GRAPH_H = 280;
 
+    // A point keeps its sample time (t, unix seconds) so the crosshair can say when it was.
+    function graphPointWithTime(p) {
+      const point = {x: Number(p.x), y: Number(p.y)};
+      const t = Number(p.t);
+      if (Number.isFinite(t) && t > 0) point.t = t;
+      return point;
+    }
+
+    function graphTimeText(point) {
+      const t = Number(point?.t);
+      if (!Number.isFinite(t) || t <= 0) return '';
+      const when = new Date(t * 1000);
+      const now = new Date();
+      const pad = n => String(n).padStart(2, '0');
+      const hm = `${pad(when.getHours())}:${pad(when.getMinutes())}`;
+      if (when.toDateString() === now.toDateString()) return ` · ${hm}`;
+      return ` · ${when.getFullYear()}-${pad(when.getMonth() + 1)}-${pad(when.getDate())} ${hm}`;
+    }
+
     function graphPoints(series) {
       return (series?.points || [])
-        .map(p => ({x: Number(p.x), y: Number(p.y)}))
+        .map(graphPointWithTime)
         .filter(p => Number.isFinite(p.x) && Number.isFinite(p.y))
         .sort((a, b) => a.x - b.x);
     }
@@ -1647,7 +1666,7 @@ _HTML = r"""<!DOCTYPE html>
     function graphDataPoints(el, name) {
       try {
         return JSON.parse(el.getAttribute(name) || '[]')
-          .map(p => ({x: Number(p.x), y: Number(p.y)}))
+          .map(graphPointWithTime)
           .filter(p => Number.isFinite(p.x) && Number.isFinite(p.y));
       } catch {
         return [];
@@ -1689,7 +1708,7 @@ _HTML = r"""<!DOCTYPE html>
       const ciText = graphSeriesName(name) === 'elo' && Number.isFinite(ciValue)
         ? ` ci=${fmtGraphNumber(ciValue)}`
         : '';
-      const text = `${name}=${fmtGraphValue(name, rawBest.y)}${ciText}${overlayText} @ ${fmtGraphNumber(rawBest.x)} ${xUnit}`;
+      const text = `${name}=${fmtGraphValue(name, rawBest.y)}${ciText}${overlayText} @ ${fmtGraphNumber(rawBest.x)} ${xUnit}${graphTimeText(rawBest)}`;
       const vLine = svg.querySelector('.graph-crosshair-v');
       const hLine = svg.querySelector('.graph-crosshair-h');
       if (vLine) {
@@ -1762,13 +1781,15 @@ _HTML = r"""<!DOCTYPE html>
           bestDist = distance;
         }
       }
+      let timeText = '';
       const values = series.map(s => {
-        const raw = (s.rawPoints || s.points || []).map(p => ({x: Number(p.x), y: Number(p.y)}));
+        const raw = (s.rawPoints || s.points || []).map(graphPointWithTime);
         const point = raw.length ? nearestGraphPoint(raw, best.x) : null;
+        if (point && !timeText) timeText = graphTimeText(point);
         return point ? `${s.name}=${fmtGraphValue(s.name, point.y)}/s` : '';
       }).filter(Boolean);
       const xUnit = el.getAttribute('data-x-unit') || 'records';
-      const text = `${values.join(' · ')} @ ${fmtGraphNumber(best.x)} ${xUnit}`;
+      const text = `${values.join(' · ')} @ ${fmtGraphNumber(best.x)} ${xUnit}${timeText}`;
       const x = scale.x(best.x);
       const vLine = svg.querySelector('.graph-crosshair-v');
       if (vLine) {

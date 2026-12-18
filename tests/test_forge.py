@@ -1513,7 +1513,7 @@ except SystemExit as exc:
         self.assertIn("data-overlay-points", web._HTML)
         self.assertIn("data-overlay-name", web._HTML)
         self.assertIn("${overlaySeries.name} ${overlayValue}${overlayBound}", web._HTML)
-        self.assertIn("`${name}=${fmtGraphValue(name, rawBest.y)}${ciText}${overlayText} @ ${fmtGraphNumber(rawBest.x)} ${xUnit}`", web._HTML)
+        self.assertIn("`${name}=${fmtGraphValue(name, rawBest.y)}${ciText}${overlayText} @ ${fmtGraphNumber(rawBest.x)} ${xUnit}${graphTimeText(rawBest)}`", web._HTML)
         self.assertIn("const bandName = primary.band_series || (graphSeriesName(primary) === 'elo' ? 'ci' : '')", web._HTML)
         self.assertIn("const bandSeries = bandName ? graphSeriesByName(allSeries, bandName) : null", web._HTML)
         self.assertIn("const genericSeries = !eloSeries && !llrSeries", web._HTML)
@@ -7199,8 +7199,8 @@ console.log(JSON.stringify(orderDashboardRuns([
         # sample here since neither later sample is 60s+ older than the one
         # before it.
         self.assertEqual([
-            {"x": 1376.0, "y": 240 / 31},
-            {"x": 1536.0, "y": 400 / 51},
+            {"x": 1376.0, "y": 240 / 31, "t": 131.0},
+            {"x": 1536.0, "y": 400 / 51, "t": 151.0},
         ], series["games/s"])
 
     def test_selfplay_history_ignores_projected_endpoints(self) -> None:
@@ -7254,8 +7254,8 @@ console.log(JSON.stringify(orderDashboardRuns([
         balance = next(item for item in graph["series"] if item["name"] == "balance")
         self.assertEqual([
             {"x": 0.0, "y": 0.0},
-            {"x": 100.0, "y": -0.02},
-            {"x": 350.0, "y": -0.01},
+            {"x": 100.0, "y": -0.02, "t": 1.0},
+            {"x": 350.0, "y": -0.01, "t": 2.0},
         ], balance["points"])
         self.assertNotIn({"x": 1000.0, "y": -0.27}, balance["points"])
 
@@ -14138,7 +14138,7 @@ console.log(JSON.stringify(orderDashboardRuns([
 
             graph = forge.run_progress_history_graph(manifest, current)
             elo = next(series for series in graph["series"] if series["name"] == "elo")
-            self.assertEqual({"x": 100.0, "y": -4.0}, elo["points"][-1])
+            self.assertEqual({"x": 100.0, "y": -4.0}, {k: elo["points"][-1][k] for k in ("x", "y")})
 
     def test_sprt_graph_discards_old_unstable_history(self) -> None:
         history = [

@@ -350,7 +350,7 @@ class LabelingProgressTests(unittest.TestCase):
                     )
             summary = status_summary(manifest, lease_seconds=600)
             run_series = {
-                item["name"]: item["points"]
+                item["name"]: [{"x": point["x"], "y": point["y"]} for point in item["points"]]
                 for item in summary["progress_graph"]["series"]
             }
             self.assertEqual(

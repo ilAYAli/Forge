@@ -4508,7 +4508,11 @@ def progress_graph_from_history(
             y = parse_float(value)
             if y is None:
                 continue
-            points_by_name.setdefault(str(name), []).append({"x": float(x), "y": y})
+            point: dict[str, float] = {"x": float(x), "y": y}
+            epoch = parse_float(entry.get("epoch"))
+            if epoch is not None and epoch > 0:
+                point["t"] = epoch
+            points_by_name.setdefault(str(name), []).append(point)
     if selfplay_rate_graph and not points_by_name:
         for item in fallback_graph.get("series", []):
             if not isinstance(item, dict) or str(item.get("name") or "").lower() != "games/s":
