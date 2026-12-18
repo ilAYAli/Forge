@@ -82,12 +82,12 @@ _HTML = r"""<!DOCTYPE html>
     /* run card */
     .run { border: 1px solid var(--border); border-radius: 7px; overflow: hidden; }
     .run:has(.actions-menu[open]) { overflow: visible; position: relative; z-index: 30; }
-    .run.current { border-color: rgba(77,179,106,.6); }
+    .run.current { border-color: rgba(77,179,106,.6); border-width: 2px; }
     .run.stopping { border-color: rgba(200,142,74,.65); }
     .run.failed  { border-color: #3d2424; }
     .run.stopped-early { border-color: rgba(200,142,74,.65); }
     .run.done    { border-color: var(--border); opacity: .65; }
-    .run.queued  { border-color: rgba(212,168,34,.6); }
+    .run.queued  { border-color: rgba(212,168,34,.6); border-width: 2px; }
     .run.expanded {
       border-color: #314252;
       box-shadow: inset 3px 0 0 rgba(90,158,207,.72), inset 0 0 0 1px rgba(90,158,207,.16);
