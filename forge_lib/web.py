@@ -337,9 +337,15 @@ _HTML = r"""<!DOCTYPE html>
     .empty { color: var(--dim); padding: 10px 0; font-size: 13px; }
 
     /* worker limits: one row per group of workers with the same limit */
-    .limits { border: 1px solid rgba(212,168,34,.35); border-radius: 7px; background: #17150f;
-              padding: 6px 12px 4px; font-size: 13px; }
-    .limits-title { color: var(--yel); font-size: 12px; font-weight: 600; margin-bottom: 2px; }
+    .limits-menu { position: relative; }
+    .limits-btn { color: var(--yel); border-color: rgba(212,168,34,.45); }
+    .limits-btn:hover { color: var(--yel); border-color: var(--yel); }
+    /* the dropdown: shown on hover, or kept open by a click (touch screens) */
+    .limits-pop { display: none; position: absolute; top: 100%; left: 0; z-index: 40; padding-top: 6px;
+                  width: max-content; max-width: min(760px, 94vw); }
+    .limits-menu:hover .limits-pop, .limits-menu.open .limits-pop { display: block; }
+    .limits { border: 1px solid rgba(212,168,34,.45); border-radius: 7px; background: #17150f;
+              padding: 4px 12px; font-size: 13px; box-shadow: 0 6px 18px rgba(0,0,0,.5); }
     .limit-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 5px 0; }
     .limit-row + .limit-row { border-top: 1px solid #2a2618; }
     .limit-hosts { display: inline-flex; gap: 4px; flex-wrap: wrap; }
@@ -389,6 +395,7 @@ _HTML = r"""<!DOCTYPE html>
     <div id="dot"></div>
     <nav class="top-tabs"><a class="top-tab active" href="/">runs</a><a class="top-tab" href="/reports/sprt">SPRT scores</a><a class="top-tab" href="/reports/sprt?view=nets">nets</a></nav>
     <span id="coord"></span>
+    <div id="limits" class="limits-menu" hidden onclick="toggleLimitsMenu(event)"></div>
     <span id="ts">Loading…</span>
     <button id="inactive" class="top-btn" type="button" onclick="toggleInactiveRuns()" title="Show or hide paginated run history">history on</button>
     <button id="restart" class="top-btn" type="button" onclick="restartWeb(this)" title="Restart this web server process">restart</button>
@@ -2698,9 +2705,40 @@ _HTML = r"""<!DOCTYPE html>
         }).join('')
         : (texts || []).map(text => `<div class="limit-row"><span class="limit-reason">${esc(text)}</span></div>`).join('');
       if (!body) return '';
-      const count = Array.isArray(rows) && rows.length ? rows.length : (texts || []).length;
-      return `<div class="limits"><div class="limits-title">worker limit${count === 1 ? '' : 's'}</div>${body}</div>`;
+      return `<div class="limits">${body}</div>`;
     }
+
+    // The worker limits live in the top bar: "limits N", the rows as a dropdown.
+    function renderLimitsMenu(rows, texts) {
+      const el = document.getElementById('limits');
+      if (!el) return;
+      const panel = hostLimitsHtml(rows, texts);
+      const count = Array.isArray(rows) && rows.length ? rows.length : (texts || []).length;
+      if (!panel) {
+        el.hidden = true;
+        el.classList.remove('open');
+        el.innerHTML = '';
+        el.dataset.html = '';
+        return;
+      }
+      const html = `<button class="top-btn limits-btn" type="button" title="Workers running below their capacity, and why">limits <b>${count}</b> ▾</button>`
+        + `<div class="limits-pop">${panel}</div>`;
+      if (el.dataset.html !== html) {  // unchanged: leave it, so an open dropdown does not flicker
+        el.innerHTML = html;
+        el.dataset.html = html;
+      }
+      el.hidden = false;
+    }
+
+    function toggleLimitsMenu(event) {
+      const el = document.getElementById('limits');
+      if (!el || !event.target.closest('.limits-btn')) return;
+      el.classList.toggle('open');
+    }
+    document.addEventListener('click', event => {
+      const el = document.getElementById('limits');
+      if (el && !el.contains(event.target)) el.classList.remove('open');
+    });
 
     function renderDashboard() {
       if (shouldDeferRefreshForSelection()) return;
@@ -2740,8 +2778,7 @@ _HTML = r"""<!DOCTYPE html>
         ? statusData.collapsed_failures.map(String).filter(Boolean)
         : [];
       const hostLimits = Array.isArray(statusData.host_limits) ? statusData.host_limits.map(String) : [];
-      const limitsHtml = hostLimitsHtml(statusData.host_limit_rows, hostLimits);
-      if (limitsHtml) parts.unshift(limitsHtml);
+      renderLimitsMenu(statusData.host_limit_rows, hostLimits);
       if (collapsedFailures.length > 0) {
         const n = collapsedFailures.length;
         const failedRuns = collapsedFailures.map(run =>

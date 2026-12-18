@@ -38,7 +38,7 @@ class HostLimitsHtmlTests(unittest.TestCase):
     def render(self, rows: list[dict], texts: list[str] | None = None) -> str:
         script = "\n".join((
             between("    function esc(s) {", "\n    }\n") + "\n    }",
-            between("    function hostLimitsHtml(", "    function renderDashboard("),
+            between("    function hostLimitsHtml(", "    // The worker limits live in the top bar"),
             f"console.log(JSON.stringify(hostLimitsHtml({json.dumps(rows)}, {json.dumps(texts or [])})));",
         ))
         return json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
@@ -55,7 +55,7 @@ class HostLimitsHtmlTests(unittest.TestCase):
         self.assertIn(f"since {time.strftime('%H:%M', time.localtime(now - 600))} by pwa-llm", html)
         self.assertIn("(14m)", html)
         self.assertIn('class="limit-time"', html)
-        self.assertIn(">worker limit<", html)
+        self.assertTrue(html.startswith('<div class="limits">'))
 
     def test_a_manual_limit_without_an_end_has_no_bar(self) -> None:
         html = self.render([{"hosts": ["pwa-mbp"], "limit": "6", "limit_text": "limited to 6 threads",
