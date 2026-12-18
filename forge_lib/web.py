@@ -147,7 +147,7 @@ _HTML = r"""<!DOCTYPE html>
     /* progress bar */
     .pbar-wrap { height: 2px; background: var(--bg3); }
     .pbar-fill { height: 100%; transition: width .6s ease; }
-    .current .pbar-fill { background: rgba(77,179,106,.75); }  /* the frame's green, a little softer */
+    .current .pbar-fill { background: var(--yel); }
     .failed  .pbar-fill { background: var(--red); }
     .done    .pbar-fill { background: #8c8c98; }
 
