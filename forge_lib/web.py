@@ -87,7 +87,7 @@ _HTML = r"""<!DOCTYPE html>
     .run.failed  { border-color: #3d2424; }
     .run.stopped-early { border-color: rgba(200,142,74,.65); }
     .run.done    { border-color: var(--border); opacity: .65; }
-    .run.queued  { border-color: #3a3350; }
+    .run.queued  { border-color: #5b4a8a; box-shadow: inset 3px 0 0 rgba(150,120,230,.85); }
     .run.expanded {
       border-color: #314252;
       box-shadow: inset 3px 0 0 rgba(90,158,207,.72), inset 0 0 0 1px rgba(90,158,207,.16);
@@ -102,12 +102,13 @@ _HTML = r"""<!DOCTYPE html>
                cursor: pointer; border-bottom: 1px solid #2b2b32; }
     .run-hdr:hover { background: #22222a; }
     /* a queued run waits its turn: a violet header tells it from the active runs */
-    .run.queued .run-hdr { background: #221f2c; border-bottom-color: #36304a; }
-    .run.queued .run-hdr:hover { background: #292536; }
+    .run.queued .run-hdr { background: #2b2442; border-bottom-color: #4a3f6e; }
+    .run.queued .run-hdr:hover { background: #332b4e; }
     .run.expanded .run-hdr { background: #20282b; border-bottom-color: #39474d; }
     .run.expanded .run-hdr:hover { background: #253035; }
-    .run.queued.expanded .run-hdr { background: #262236; border-bottom-color: #433a5c; }
-    .run.queued.expanded .run-hdr:hover { background: #2c283e; }
+    .run.queued.expanded { border-color: #6a58a0; box-shadow: inset 3px 0 0 rgba(150,120,230,.85), inset 0 0 0 1px rgba(150,120,230,.18); }
+    .run.queued.expanded .run-hdr { background: #2f2748; border-bottom-color: #54487c; }
+    .run.queued.expanded .run-hdr:hover { background: #372e54; }
     .run.stopped-early .run-hdr { background: rgba(200,142,74,.12); }
     .run.stopped-early .run-hdr:hover { background: rgba(200,142,74,.17); }
     .run.stopped-early.expanded .run-hdr { background: rgba(200,142,74,.2); border-bottom-color: rgba(200,142,74,.34); }
