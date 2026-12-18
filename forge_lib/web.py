@@ -344,24 +344,19 @@ _HTML = r"""<!DOCTYPE html>
     .limits-pop { display: none; position: absolute; top: 100%; left: 0; z-index: 40; padding-top: 6px;
                   width: max-content; max-width: min(760px, 94vw); }
     .limits-menu:hover .limits-pop, .limits-menu.open .limits-pop { display: block; }
-    .limits { border: 1px solid rgba(212,168,34,.45); border-radius: 7px; background: #17150f;
-              padding: 4px 12px; font-size: 13px; box-shadow: 0 6px 18px rgba(0,0,0,.5); }
-    .limit-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 5px 0; }
-    .limit-row + .limit-row { border-top: 1px solid #2a2618; }
-    .limit-hosts { display: inline-flex; gap: 4px; flex-wrap: wrap; }
-    .limit-host { background: var(--bg3); color: var(--text); border-radius: 4px; padding: 0 7px;
-                  font-weight: 600; }
-    .limit-pill { font-size: 11px; font-weight: 700; padding: 1px 8px; border-radius: 10px;
-                  background: rgba(212,168,34,.14); color: var(--yel); white-space: nowrap; }
-    .limit-pill.paused { background: rgba(200,142,74,.18); color: #c88e4a; }
-    .limit-reason { color: var(--text); min-width: 0; }
-    .limit-reason code { color: var(--blu); font-family: var(--font); }
-    .limit-tag { color: var(--dim); font-size: 11px; border: 1px solid var(--border); border-radius: 4px;
-                 padding: 0 5px; }
-    .limit-meta { color: var(--dim); font-size: 12px; margin-left: auto; display: inline-flex;
-                  align-items: center; gap: 8px; white-space: nowrap; }
-    .limit-time { width: 64px; height: 3px; background: var(--bg3); border-radius: 2px; overflow: hidden; }
-    .limit-time > div { height: 100%; background: rgba(212,168,34,.7); }
+    /* a plain table: worker, limit, why, until */
+    .limits { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr) max-content;
+              column-gap: 18px; border: 1px solid rgba(212,168,34,.45); border-radius: 7px; background: #17150f;
+              padding: 4px 14px; font-size: 13px; box-shadow: 0 6px 18px rgba(0,0,0,.5); }
+    .limit-row { display: contents; }
+    .limit-row > span { padding: 5px 0; white-space: nowrap; }
+    .limit-row + .limit-row > span { border-top: 1px solid #2a2618; }
+    .limit-host { color: var(--text); font-weight: 600; }
+    .limit-amount { color: var(--yel); }
+    .limit-amount.paused { color: #c88e4a; }
+    .limit-reason { color: var(--text); overflow: hidden; text-overflow: ellipsis; }
+    .limit-note { color: var(--dim); }
+    .limit-until { color: var(--dim); text-align: right; }
 
     /* run actions menu */
     .run-actions { position: relative; flex-shrink: 0; }
@@ -393,9 +388,9 @@ _HTML = r"""<!DOCTYPE html>
   <div id="err"></div>
   <header>
     <div id="dot"></div>
-    <nav class="top-tabs"><a class="top-tab active" href="/">runs</a><a class="top-tab" href="/reports/sprt">SPRT scores</a><a class="top-tab" href="/reports/sprt?view=nets">nets</a></nav>
-    <span id="coord"></span>
+    <nav class="top-tabs"><a class="top-tab active" href="/">runs</a><a class="top-tab" href="/reports/sprt">SPRT scores</a></nav>
     <div id="limits" class="limits-menu" hidden onclick="toggleLimitsMenu(event)"></div>
+    <span id="coord"></span>
     <span id="ts">Loading…</span>
     <button id="inactive" class="top-btn" type="button" onclick="toggleInactiveRuns()" title="Show or hide paginated run history">history on</button>
     <button id="restart" class="top-btn" type="button" onclick="restartWeb(this)" title="Restart this web server process">restart</button>
@@ -2649,7 +2644,8 @@ _HTML = r"""<!DOCTYPE html>
       return `<div class="history-nav ${position}"><span class="history-label">history</span><button ${historyData.page<=0?'disabled':''} onclick="loadHistory(${historyData.page-1})">previous</button><span>${historyData.page+1} / ${pages}</span><button ${historyData.page+1>=historyData.pages?'disabled':''} onclick="loadHistory(${historyData.page+1})">next</button></div>`;
     }
 
-    // Host limits as rows: hosts, the limit, why, and when it ends (with a bar for a timed one).
+    // Host limits as a table: worker, the limit, why, and until when.
+    // Who set it and since when is in the row's tooltip.
     function hostLimitsHtml(rows, texts) {
       const clock = epoch => {
         const d = new Date(epoch * 1000);
@@ -2661,49 +2657,42 @@ _HTML = r"""<!DOCTYPE html>
         const m = Math.max(0, Math.round(seconds / 60));
         return m >= 60 ? `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m` : `${m}m`;
       };
-      const reasonHtml = row => {
-        const reason = String(row.reason || '');
+      const reasonText = row => {
         const owner = String(row.owner || '');
         const run = owner.startsWith('run:') ? owner.slice(4) : '';
-        let html;
-        if (run && reason.includes(run)) {
-          // "taken by RUN [run:RUN]" says the run twice: show it once.
-          html = esc(reason).replace(esc(run), `<code>${esc(run)}</code>`);
-        } else {
-          html = esc(reason);
-          if (owner) html += `${html ? ' ' : ''}<span class="limit-tag">${esc(owner)}</span>`;
-        }
-        if (row.set_aside) html += ` <span class="limit-tag">set aside for the host's other limit</span>`;
-        else if (row.soft) html += ` <span class="limit-tag">soft</span>`;
-        if (row.then) html += ` <span class="limit-tag">then ${esc(row.then)}</span>`;
-        return html;
+        let text = String(row.reason || '');
+        // "taken by RUN [run:RUN]" says the run twice: once is enough.
+        if (owner && !(run && text.includes(run))) text = text ? `${text} [${owner}]` : owner;
+        const notes = [];
+        if (row.set_aside) notes.push("set aside for the host's other limit");
+        else if (row.soft) notes.push('soft');
+        if (row.then) notes.push(`then ${row.then}`);
+        return {text, notes: notes.join(', ')};
       };
+      const cell = (cls, html, title = '') => `<span class="${cls}"${title ? ` title="${attrEsc(title)}"` : ''}>${html}</span>`;
       const now = Date.now() / 1000;
       const body = Array.isArray(rows) && rows.length
         ? rows.map(row => {
-          const hosts = `<span class="limit-hosts">${(row.hosts || []).map(h => `<span class="limit-host">${esc(h)}</span>`).join('')}</span>`;
-          if (row.note) return `<div class="limit-row">${hosts}<span class="limit-reason">${esc(row.note)}</span></div>`;
-          const limit = String(row.limit_text || row.limit || '').replace(/^limited to /, '');
-          const meta = [];
-          const until = Number(row.until_epoch), since = Number(row.since_epoch);
-          // A limit set days ago says so: "since 15 Dec 17:33", not a bare "17:33".
-          const sinceText = Number.isFinite(since) && since > 0 ? clock(since) : String(row.since || '');
-          if (sinceText) meta.push(`since ${esc(sinceText)}${row.by ? ` by ${esc(row.by)}` : ''}`);
-          else if (row.by) meta.push(`by ${esc(row.by)}`);
-          let bar = '';
-          if (Number.isFinite(until) && until > 0) {
-            meta.push(`ends ${clock(until)} <span style="color:var(--text)">(${left(until - now)})</span>`);
-            if (Number.isFinite(since) && until > since) {
-              const done = Math.max(0, Math.min(100, (now - since) / (until - since) * 100));
-              bar = `<span class="limit-time" title="${done.toFixed(0)}% of the limit has passed"><div style="width:${done.toFixed(1)}%"></div></span>`;
-            }
+          const hosts = esc((row.hosts || []).join(', '));
+          if (row.note) {
+            return `<div class="limit-row">${cell('limit-host', hosts)}${cell('limit-amount', '')}`
+              + `${cell('limit-reason', esc(row.note))}${cell('limit-until', '')}</div>`;
           }
-          return `<div class="limit-row">${hosts}`
-            + `<span class="limit-pill${row.paused ? ' paused' : ''}">${esc(limit)}</span>`
-            + `<span class="limit-reason">${reasonHtml(row)}</span>`
-            + `<span class="limit-meta">${meta.join(' · ')}${bar}</span></div>`;
+          const since = Number(row.since_epoch), until = Number(row.until_epoch);
+          const sinceText = Number.isFinite(since) && since > 0 ? clock(since) : String(row.since || '');
+          const origin = [sinceText ? `since ${sinceText}` : '', row.by ? `by ${row.by}` : ''].filter(Boolean).join(' ');
+          const amount = String(row.limit_text || row.limit || '').replace(/^limited to /, '');
+          const reason = reasonText(row);
+          const reasonHtml = esc(reason.text) + (reason.notes ? ` <span class="limit-note">(${esc(reason.notes)})</span>` : '');
+          const untilText = Number.isFinite(until) && until > 0 ? `until ${clock(until)} (${left(until - now)})` : '';
+          return `<div class="limit-row">`
+            + cell('limit-host', hosts, origin)
+            + cell(`limit-amount${row.paused ? ' paused' : ''}`, esc(amount), origin)
+            + cell('limit-reason', reasonHtml, [reason.text, origin].filter(Boolean).join(' — '))
+            + cell('limit-until', esc(untilText), origin)
+            + `</div>`;
         }).join('')
-        : (texts || []).map(text => `<div class="limit-row"><span class="limit-reason">${esc(text)}</span></div>`).join('');
+        : (texts || []).map(text => `<div class="limit-row">${cell('limit-reason', esc(text))}</div>`).join('');
       if (!body) return '';
       return `<div class="limits">${body}</div>`;
     }
@@ -2949,7 +2938,7 @@ _SPRT_REPORT_HTML = r"""<!DOCTYPE html>
   </style>
 </head>
 <body>
-  <header><nav class="top-tabs"><a class="top-tab" href="/">runs</a><a id="tab-scores" class="top-tab active" href="/reports/sprt">SPRT scores</a><a id="tab-nets" class="top-tab" href="/reports/sprt?view=nets">nets</a></nav><span id="state">loading…</span><label class="verbose"><input id="show-runs" type="checkbox">verbose</label></header>
+  <header><nav class="top-tabs"><a class="top-tab" href="/">runs</a><a id="tab-scores" class="top-tab active" href="/reports/sprt">SPRT scores</a></nav><span id="state">loading…</span><label class="verbose"><input id="show-runs" type="checkbox">verbose</label></header>
   <main>
     <form id="filters">
       <label>candidate<input id="engine" value="__FORGE_SPRT_DEFAULT_ENGINE_FILTER__"></label>
@@ -3023,7 +3012,7 @@ _SPRT_REPORT_HTML = r"""<!DOCTYPE html>
     document.querySelectorAll('#filters input').forEach(input=>input.oninput=()=>{
       if (keepView) {
         keepView=null;
-        document.querySelector('#tab-nets').classList.remove('active');
+        document.querySelector('#tab-nets')?.classList.remove('active');
         document.querySelector('#tab-scores').classList.add('active');
       }
       clearTimeout(typingTimer); typingTimer=setTimeout(load,300);
@@ -3048,7 +3037,7 @@ _SPRT_REPORT_HTML = r"""<!DOCTYPE html>
       reference_engine:'same', tc:'nodes=25000', group_by:'net'};
     const netsView=new URLSearchParams(location.search).get('view')==='nets';
     if (netsView) {
-      document.querySelector('#tab-nets').classList.add('active');
+      document.querySelector('#tab-nets')?.classList.add('active');
       document.querySelector('#tab-scores').classList.remove('active');
     }
     const initial=netsView ? new URLSearchParams(NETS_VIEW) : new URLSearchParams(location.search || savedFilters());

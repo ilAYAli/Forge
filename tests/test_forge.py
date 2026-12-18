@@ -613,8 +613,9 @@ class ForgeTests(unittest.TestCase):
             self.assertIn('id="tc" placeholder="timed, 10+0.1,14+0.1, *,!8+2" value="timed"', web._SPRT_REPORT_HTML)
             self.assertIn("tc:document.querySelector('#tc').value", web._SPRT_REPORT_HTML)
             self.assertIn("localStorage.setItem(FILTERS_KEY, p.toString())", web._SPRT_REPORT_HTML)
-            self.assertIn('<a class="top-tab" href="/reports/sprt?view=nets">nets</a>', web._HTML)
-            self.assertIn('<a id="tab-nets" class="top-tab" href="/reports/sprt?view=nets">nets</a>', web._SPRT_REPORT_HTML)
+            # The nets tab is gone; /reports/sprt?view=nets still works when typed.
+            self.assertNotIn(">nets</a>", web._HTML)
+            self.assertNotIn(">nets</a>", web._SPRT_REPORT_HTML)
             self.assertIn("reference_net:'nn-1a298aa575a0.nnue', candidate_net:'*', engine:'*',", web._SPRT_REPORT_HTML)
             self.assertIn("reference_engine:'same', tc:'nodes=25000'", web._SPRT_REPORT_HTML)
             self.assertIn('<input id="newest" type="checkbox">newest only</label>', web._SPRT_REPORT_HTML)

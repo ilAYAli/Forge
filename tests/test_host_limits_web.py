@@ -37,7 +37,8 @@ class HoldGroupTests(unittest.TestCase):
 class HostLimitsHtmlTests(unittest.TestCase):
     def render(self, rows: list[dict], texts: list[str] | None = None) -> str:
         script = "\n".join((
-            between("    function esc(s) {", "\n    }\n") + "\n    }",
+            between("    function esc(s) {", "    function attrEsc(s) {"),
+            between("    function attrEsc(s) {", "\n    }\n") + "\n    }",
             between("    function hostLimitsHtml(", "    // The worker limits live in the top bar"),
             f"console.log(JSON.stringify(hostLimitsHtml({json.dumps(rows)}, {json.dumps(texts or [])})));",
         ))
@@ -49,32 +50,31 @@ class HostLimitsHtmlTests(unittest.TestCase):
             "hosts": ["pwa-llm"], "limit": "8", "limit_text": "limited to 8 threads", "reason": f"taken by {RUN}",
             "owner": f"run:{RUN}", "by": "pwa-llm", "since": "12:51", "since_epoch": now - 600, "until_epoch": now + 840,
         }])
-        self.assertEqual(1, html.count(f"<code>{RUN}</code>"))
+        self.assertIn(f">taken by {RUN}</span>", html)
         self.assertNotIn(f"run:{RUN}", html)
-        self.assertIn('<span class="limit-pill">8 threads</span>', html)
-        self.assertIn(f"since {time.strftime('%H:%M', time.localtime(now - 600))} by pwa-llm", html)
-        self.assertIn("(14m)", html)
-        self.assertIn('class="limit-time"', html)
+        self.assertIn(">8 threads</span>", html)
+        self.assertIn(f'title="since {time.strftime("%H:%M", time.localtime(now - 600))} by pwa-llm"', html)
+        self.assertIn("(14m)</span>", html)
         self.assertTrue(html.startswith('<div class="limits">'))
 
-    def test_a_manual_limit_without_an_end_has_no_bar(self) -> None:
+    def test_a_limit_without_an_end_has_an_empty_until(self) -> None:
         html = self.render([{"hosts": ["pwa-mbp"], "limit": "6", "limit_text": "limited to 6 threads",
                              "reason": "keep the desktop responsive", "owner": "", "by": "pwa-llm", "since": "17:33"}])
-        self.assertIn("keep the desktop responsive", html)
-        self.assertNotIn("limit-time", html)
-        self.assertNotIn("ends", html)
+        self.assertIn(">keep the desktop responsive</span>", html)
+        self.assertIn("<span class=\"limit-until\" title=\"since 17:33 by pwa-llm\"></span>", html)
 
-    def test_a_limit_from_an_earlier_day_shows_its_date(self) -> None:
+    def test_a_limit_from_an_earlier_day_shows_its_date_in_the_tooltip(self) -> None:
         then = time.time() - 3 * 86400
         html = self.render([{"hosts": ["pwa-mbp"], "limit": "6", "limit_text": "limited to 6 threads",
                              "reason": "", "by": "pwa-llm", "since": "17:33", "since_epoch": then}])
         day = str(time.localtime(then).tm_mday)
         self.assertRegex(html, rf"since (\w+ 0?{day}|0?{day} \w+) \d\d:\d\d by pwa-llm")
 
-    def test_a_pause_is_marked(self) -> None:
-        html = self.render([{"hosts": ["a", "b"], "limit": "0", "limit_text": "paused", "paused": True, "reason": ""}])
-        self.assertIn('<span class="limit-pill paused">paused</span>', html)
-        self.assertIn('<span class="limit-host">a</span><span class="limit-host">b</span>', html)
+    def test_a_pause_and_several_hosts(self) -> None:
+        html = self.render([{"hosts": ["a", "b"], "limit": "0", "limit_text": "paused", "paused": True, "reason": "", "soft": True}])
+        self.assertIn('<span class="limit-amount paused">paused</span>', html)
+        self.assertIn('<span class="limit-host">a, b</span>', html)
+        self.assertIn("(soft)", html)
 
     def test_an_old_server_sends_only_text(self) -> None:
         html = self.render([], ["limited to 6 threads: pwa-mbp"])
