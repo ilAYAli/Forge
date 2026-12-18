@@ -82,7 +82,7 @@ _HTML = r"""<!DOCTYPE html>
     /* run card */
     .run { border: 1px solid var(--border); border-radius: 7px; overflow: hidden; }
     .run:has(.actions-menu[open]) { overflow: visible; position: relative; z-index: 30; }
-    .run.current { border-color: rgba(77,179,106,.6); border-width: 2px; }
+    .run.current { border-color: rgba(77,179,106,.4); border-width: 2px; }
     .run.stopping { border-color: rgba(200,142,74,.65); }
     .run.failed  { border-color: #3d2424; }
     .run.stopped-early { border-color: rgba(200,142,74,.65); }
@@ -104,7 +104,7 @@ _HTML = r"""<!DOCTYPE html>
     .run.expanded .run-hdr { background: #20282b; border-bottom-color: #39474d; }
     .run.expanded .run-hdr:hover { background: #253035; }
     /* the border tells the state, also when the run is open: green active, yellow queued */
-    .run.current.expanded { border-color: rgba(77,179,106,.7); }
+    .run.current.expanded { border-color: rgba(77,179,106,.5); }
     .run.queued.expanded { border-color: rgba(212,168,34,.7); }
     .run.stopped-early .run-hdr { background: rgba(200,142,74,.12); }
     .run.stopped-early .run-hdr:hover { background: rgba(200,142,74,.17); }
