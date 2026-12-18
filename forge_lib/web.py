@@ -2853,8 +2853,11 @@ _HTML = r"""<!DOCTYPE html>
         statusData = data;
         document.getElementById('err').style.display = 'none';
         document.getElementById('dot').className = '';
-        document.getElementById('coord').textContent =
-          data.coordinator ? `coordinator: ${data.coordinator}` : '';
+        // "pwa-llm:/home/…/runs" shows as "pwa-llm"; the full path is in the tooltip.
+        const coord = document.getElementById('coord');
+        const coordinator = String(data.coordinator || '');
+        coord.textContent = coordinator ? `coordinator: ${coordinator.split(':')[0]}` : '';
+        coord.title = coordinator;
         lastFetchTime = data.timestamp ?? Date.now()/1000;
         const lag = Math.round(Date.now()/1000 - lastFetchTime);
         document.getElementById('ts').textContent = new Date().toLocaleTimeString()
