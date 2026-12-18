@@ -87,6 +87,7 @@ _HTML = r"""<!DOCTYPE html>
     .run.failed  { border-color: #3d2424; }
     .run.stopped-early { border-color: rgba(200,142,74,.65); }
     .run.done    { border-color: var(--border); opacity: .65; }
+    .run.queued  { border-color: #3a3350; }
     .run.expanded {
       border-color: #314252;
       box-shadow: inset 3px 0 0 rgba(90,158,207,.72), inset 0 0 0 1px rgba(90,158,207,.16);
@@ -100,8 +101,13 @@ _HTML = r"""<!DOCTYPE html>
     .run-hdr { user-select: text; background: #1b1b21; padding: 8px 12px;
                cursor: pointer; border-bottom: 1px solid #2b2b32; }
     .run-hdr:hover { background: #22222a; }
+    /* a queued run waits its turn: a violet header tells it from the active runs */
+    .run.queued .run-hdr { background: #221f2c; border-bottom-color: #36304a; }
+    .run.queued .run-hdr:hover { background: #292536; }
     .run.expanded .run-hdr { background: #20282b; border-bottom-color: #39474d; }
     .run.expanded .run-hdr:hover { background: #253035; }
+    .run.queued.expanded .run-hdr { background: #262236; border-bottom-color: #433a5c; }
+    .run.queued.expanded .run-hdr:hover { background: #2c283e; }
     .run.stopped-early .run-hdr { background: rgba(200,142,74,.12); }
     .run.stopped-early .run-hdr:hover { background: rgba(200,142,74,.17); }
     .run.stopped-early.expanded .run-hdr { background: rgba(200,142,74,.2); border-bottom-color: rgba(200,142,74,.34); }
@@ -559,7 +565,8 @@ _HTML = r"""<!DOCTYPE html>
         .sort(finishingFirst)
         .map(item => item.run);
       groups[2].sort(newestFirst);
-      return groups.flat();
+      // The queue on top, where it is seen, then the active runs, then the rest.
+      return [groups[1], groups[0], groups[2]].flat();
     }
 
     function runTiming(r, mobile = mobileLayout(), now = Date.now() / 1000) {
@@ -2637,7 +2644,7 @@ _HTML = r"""<!DOCTYPE html>
       // A finished speed run belongs in the history, like a finished SPRT run; only live ones on top.
       const speedLive = speedRuns.filter(sr => ['running', 'starting'].includes(String(sr.status || '')));
       const speedDone = speedRuns.filter(sr => !speedLive.includes(sr));
-      // Every active run on top, the one that finishes first first, then the queue.
+      // The queue on top, then every active run, the one that finishes first first.
       const activeParts = [
         ...liveRuns.map(run => ({finish: runFinishEpoch(run), epoch: runSortEpoch(run), html: renderRun(run, false)})),
         ...speedLive.map(sr => {
@@ -2646,8 +2653,8 @@ _HTML = r"""<!DOCTYPE html>
         }),
       ].sort(finishingFirst).map(part => part.html);
       const parts = [
-        ...activeParts,
         ...queuedRuns.map(run => renderRun(run, false)),
+        ...activeParts,
       ];
       const collapsedFailures = Array.isArray(statusData.collapsed_failures)
         ? statusData.collapsed_failures.map(String).filter(Boolean)

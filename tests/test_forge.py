@@ -1891,7 +1891,7 @@ console.log(JSON.stringify(orderDashboardRuns([
                 '{"start":"02 Jul 21:16","elapsed":"3h26m"}',
                 '{"start":"21:16","elapsed":"3h26m"}',
                 '{"start":"29 Jul 21:55","elapsed":"4m"}',
-                '["live-24","live-23","queued-20","done-27","stopped-25","done-21"]',
+                '["queued-20","live-24","live-23","done-27","stopped-25","done-21"]',
             ],
             result.stdout.splitlines(),
         )
@@ -1914,6 +1914,8 @@ console.log(JSON.stringify(orderDashboardRuns([
         self.assertIn("function toggleInactiveRuns", web._HTML)
         self.assertIn("function runIsActive", web._HTML)
         self.assertIn("state === 'current' || state === 'stopping' || state === 'queued' || state === 'stalled'", web._HTML)
+        self.assertIn(".run.queued .run-hdr {", web._HTML)
+        self.assertIn(".run.queued.expanded .run-hdr {", web._HTML)
         self.assertIn("const historyRuns = showInactiveRuns", web._HTML)
         self.assertIn("history on", web._HTML)
         self.assertIn("updateInactiveButton()", web._HTML)
