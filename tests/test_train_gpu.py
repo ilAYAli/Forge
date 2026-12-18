@@ -135,6 +135,44 @@ class ProgressTests(unittest.TestCase):
         assert data is not None
         return data
 
+    def training_progress(self, log: str) -> dict[str, object]:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "train_0000.log"
+            path.write_text(log, encoding="utf-8")
+            data = self.parse(log)
+            return status.with_training_end(path, data, log)
+
+    def test_a_segmented_training_counts_to_its_real_end(self) -> None:
+        # enyo-29.5.1: 205 superbatches left in the 131072 segment took 6h05m by the trainer's
+        # ETA, and the 500 at 65536 after it about half as long each.
+        log = (
+            'forge-train-plan {"superbatches":4000,"batch_size":131072,'
+            '"batch_size_from":{"superbatch":3500,"batch_size":65536}}\n'
+            "batch_size=131072 batches_per_superbatch=1024 start_superbatch=3231 end_superbatch=3500 "
+            "lr_superbatches=4000 weight_decay=0\n"
+            "superbatch 3295/3500 | 1422k pos/s | started: 21:56 | ETA: 05:20 (in 6h05m)\n"
+        )
+        data = self.training_progress(log)
+        self.assertEqual(4000, data["total"])
+        per = 21900 / 205
+        self.assertAlmostEqual(21900 + 500 * per / 2, data["eta_s"], places=3)
+
+    def test_without_a_plan_the_trainer_end_is_used(self) -> None:
+        log = (
+            "batch_size=131072 batches_per_superbatch=1024 start_superbatch=1981 end_superbatch=3500 "
+            "lr_superbatches=4000 weight_decay=0\n"
+            "superbatch 3400/3500 | 935k pos/s | started: 22:28 | ETA: 02:00 (in 1h40m)\n"
+        )
+        data = self.training_progress(log)
+        self.assertEqual(4000, data["total"])
+        # The batch size after 3500 is unknown: each superbatch costs as much as now.
+        self.assertAlmostEqual(6000 + 500 * 60, data["eta_s"], places=3)
+
+    def test_the_last_segment_is_left_alone(self) -> None:
+        log = ("lr_superbatches=4000\nsuperbatch 3600/4000 | 1400k pos/s | started: 05:20 | ETA: 11:00 (in 5h40m)\n")
+        data = self.training_progress(log)
+        self.assertEqual((4000, 20400.0), (data["total"], data["eta_s"]))
+
     def test_the_trainer_eta_is_used_in_either_format(self) -> None:
         line = "superbatch 3235/3500 | 1100k pos/s | started: 21:56 | ETA: 11:33 (in 11h33m)\n"
         self.assertEqual(41580.0, self.parse(line)["eta_s"])
@@ -305,6 +343,8 @@ class LocalStopResumeTests(unittest.TestCase):
         self.assertEqual(["start_superbatch=1", f"start_superbatch={kept[-1] + 1}"], starts)
         output = next((self.runs / run).glob("**/train_0000.checkpoint")).read_text(encoding="utf-8").strip()
         self.assertEqual("runs/demo/checkpoints/native-6", output)
+        logs = "".join(path.read_text(encoding="utf-8", errors="replace") for path in (self.runs / run).rglob("*.log"))
+        self.assertIn('forge-train-plan {"superbatches":6,"batch_size":null,"batch_size_from":null}', logs)
 
 
 if __name__ == "__main__":

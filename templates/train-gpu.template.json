@@ -38,7 +38,7 @@
     "prefix": "train",
     "label": "train:{training}",
     "output": "{output_dir}/{task_name}.checkpoint",
-    "command": "set -euo pipefail; BUILD='{build}'; [ -n \"$BUILD\" ] || BUILD=runs/{training}/build.resolved.json; if [ ! -f \"$BUILD\" ]; then echo \"missing $BUILD\" >&2; exit 2; fi; NNUE_LIVE_PROGRESS=0 tools/bullet/train all --build \"$BUILD\" --arch '{arch}' --defaults defaults.json; ls -d runs/{training}/checkpoints/*-[0-9]* | sort -V | tail -n 1 > {output}",
+    "command": "set -euo pipefail; BUILD='{build}'; [ -n \"$BUILD\" ] || BUILD=runs/{training}/build.resolved.json; if [ ! -f \"$BUILD\" ]; then echo \"missing $BUILD\" >&2; exit 2; fi; python3 -c 'import json, sys; b = json.load(open(sys.argv[1])); print(\"forge-train-plan \" + json.dumps(dict((k, b.get(k)) for k in (\"superbatches\", \"batch_size\", \"batch_size_from\")), separators=(\",\", \":\")))' \"$BUILD\" || true; NNUE_LIVE_PROGRESS=0 tools/bullet/train all --build \"$BUILD\" --arch '{arch}' --defaults defaults.json; ls -d runs/{training}/checkpoints/*-[0-9]* | sort -V | tail -n 1 > {output}",
     "progress": {
       "unit": "superbatches",
       "log_regex": "superbatch\\s+(?P<done>\\d+)/(?P<total>\\d+)\\s+\\|\\s+(?P<kpos>[0-9.]+)k pos/s",

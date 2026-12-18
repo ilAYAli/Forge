@@ -5185,6 +5185,69 @@ def with_log_head_start(path: Path, data: dict[str, Any], config: Any, *, eta_ep
         return data
     return {**data, "start": start}
 
+TRAIN_PLAN_RE = re.compile(r"^forge-train-plan (\{.*\})\s*$", re.MULTILINE)
+TRAIN_SEGMENT_BATCH_RE = re.compile(r"\bbatch_size=(\d+) batches_per_superbatch=\d+ start_superbatch=\d+ end_superbatch=\d+")
+
+def training_batch_schedule(plan: dict[str, Any]) -> list[tuple[int, int]]:
+    """``[(first superbatch, batch size), ...]`` from a build's batch_size and batch_size_from."""
+    schedule: list[tuple[int, int]] = []
+    if (size := parse_int(plan.get("batch_size"))) and size > 0:
+        schedule.append((1, size))
+    steps = plan.get("batch_size_from")
+    for step in steps if isinstance(steps, list) else [steps]:
+        if isinstance(step, dict):
+            first, size = parse_int(step.get("superbatch")), parse_int(step.get("batch_size"))
+            if first and size and size > 0:
+                # "superbatch": 3500 means after it: the trainer logs "65536 from superbatch 3501".
+                schedule.append((first + 1, size))
+    return sorted(schedule)
+
+def with_training_end(path: Path, data: dict[str, Any], tail: str) -> dict[str, Any]:
+    """Count a segmented training to its real end, not the current segment's.
+
+    Bullet runs a batch-size schedule in segments and logs each one's end
+    (superbatch 2155/3500 of 4000), and its ETA runs to that end too.  The
+    end comes from the plan line the train-gpu task prints from its build,
+    else from the trainer's lr_superbatches; the ETA is extended by the rest,
+    each superbatch scaled by its batch size against the current one.
+    """
+    done, total = data.get("done"), data.get("total")
+    if not isinstance(done, int) or not isinstance(total, int) or total <= 0:
+        return data
+    try:
+        with path.open("rb") as file:
+            head = file.read(65536).decode("utf-8", errors="replace")
+    except OSError:
+        head = ""
+    text = ANSI_ESCAPE_RE.sub("", head + "\n" + tail)
+    plan: dict[str, Any] = {}
+    for raw in TRAIN_PLAN_RE.findall(text):
+        try:
+            value = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict):
+            plan = value
+    end = parse_int(plan.get("superbatches"))
+    if not end:
+        ends = [int(value) for value in TRAINING_END_RE.findall(text)]
+        end = max(ends) if ends else None
+    if not end or end <= total:
+        return data
+    result = {**data, "total": end}
+    eta = data.get("eta_s")
+    if isinstance(eta, (int, float)) and total > done:
+        per_superbatch = float(eta) / (total - done)
+        schedule = training_batch_schedule(plan)
+        batches = [int(value) for value in TRAIN_SEGMENT_BATCH_RE.findall(text)]
+        current = batches[-1] if batches else next((size for first, size in reversed(schedule) if first <= done), 0)
+        extra = 0.0
+        for superbatch in range(total + 1, end + 1):
+            size = next((size for first, size in reversed(schedule) if first <= superbatch), current)
+            extra += per_superbatch * (size / current if current else 1.0)
+        result["eta_s"] = float(eta) + extra
+    return normalize_progress_data(result) or data
+
 def task_log_progress_data(manifest: dict[str, Any], task: dict[str, Any]) -> dict[str, Any] | None:
     config = task.get("progress")
     best: dict[str, Any] | None = None
@@ -5197,6 +5260,8 @@ def task_log_progress_data(manifest: dict[str, Any], task: dict[str, Any]) -> di
         data = parse_task_progress_text(text, config, eta_epoch=eta_epoch)
         if isinstance(data, dict) and "start" in data:
             data = with_log_head_start(path, data, config, eta_epoch=eta_epoch)
+        if isinstance(data, dict) and str(manifest.get("kind") or "").lower() == "train":
+            data = with_training_end(path, data, text)
         pgn_data = (
             selfplay_pgn_progress_data(path, config, eta_epoch=eta_epoch)
             if str(manifest.get("kind") or "").lower() == "selfplay"
