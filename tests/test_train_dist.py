@@ -1,0 +1,158 @@
+"""The train-dist template: one training across several GPU hosts (local SGD), one rank per host."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from forge_lib import status, templates, train_progress, training  # noqa: E402
+from forge_lib.capacity import manifest_task_resources  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+TEMPLATE = ROOT / "templates" / "train-dist.template.json"
+
+# Stands in for tools/bullet/train: "run" logs a sync per superbatch and saves checkpoints; "export" leaves a mark.
+FAKE_TRAINER = """#!/usr/bin/env bash
+set -euo pipefail
+action="$1"; build="$3"
+run=$(basename "$(dirname "$build")")
+out="runs/$run/checkpoints"
+if [ "$action" = export ]; then touch "runs/$run/exported"; exit 0; fi
+env | grep '^ENYO_BULLET_DISTRIBUTED_' | sort > "runs/$run/env.$ENYO_BULLET_DISTRIBUTED_SHARD"
+end=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["superbatches"])' "$build")
+echo "distributed members=$ENYO_BULLET_DISTRIBUTED_MEMBERS shard=$ENYO_BULLET_DISTRIBUTED_SHARD batches_per_superbatch=512 of 1024 reset_optimiser=false"
+mkdir -p "$out"
+for (( superbatch = 1; superbatch <= end; superbatch++ )); do
+  echo "distributed sync: run=$run superbatch=$superbatch"
+  mkdir -p "$out/native-$superbatch"
+done
+"""
+
+
+def gpu_hosts(*names: str) -> dict[str, object]:
+    return {"schema": "forge.workers.v1", "workers": [{"host": name, "resources": ["cpu", "gpu"]} for name in names]}
+
+
+def expand(params: list[str], hosts: tuple[str, ...] = ("pwa-hak", "pwa-5090")) -> tuple[dict, dict]:
+    template = templates.load_template(TEMPLATE)
+    values = templates.parse_template_parameters("train-dist", template, params)
+    values, payload = training.prepare_rank_per_host(values, gpu_hosts(*hosts))
+    manifest = templates.expand_template("train-dist", TEMPLATE, template, values, config={})
+    training.attach_rank_hosts(manifest, payload)
+    return manifest, payload
+
+
+class TemplateTests(unittest.TestCase):
+    def test_one_pinned_rank_per_host_with_the_coordinator_first(self) -> None:
+        manifest, _payload = expand(["--training", "enyo-32.0.3"])
+        self.assertEqual("train", manifest["kind"])
+        self.assertEqual(1, manifest_task_resources(manifest)["gpu"])
+        ranks = [(task["claim_worker"], task["strict_claim_worker"]) for task in manifest["tasks"]]
+        self.assertEqual([("pwa-hak", True), ("pwa-5090", True)], ranks)
+        first, second = (task["command"] for task in manifest["tasks"])
+        self.assertIn("ENYO_BULLET_DISTRIBUTED_MEMBERS=2 ENYO_BULLET_DISTRIBUTED_SHARD=0 ", first)
+        self.assertIn("ENYO_BULLET_DISTRIBUTED_SHARD=1 ", second)
+        self.assertIn("ENYO_BULLET_DISTRIBUTED_NUM_PEERS=1 ", first)
+        self.assertIn("COORDINATOR_ADDR=pwa-hak:9219", second)
+        self.assertIn("ENYO_BULLET_DISTRIBUTED_RUN_ID=enyo-32.0.3 ", first)
+        self.assertIn("tools/bullet/train run --build", first)
+        self.assertNotIn("ENYO_BULLET_DISTRIBUTED_DATA", first)  # layer-stacks shards by board hash
+
+    def test_the_coordinator_can_be_chosen(self) -> None:
+        manifest, _payload = expand(["--training", "r", "--coordinator", "pwa-5090"])
+        self.assertEqual(["pwa-5090", "pwa-hak"], [task["claim_worker"] for task in manifest["tasks"]])
+        self.assertIn("COORDINATOR_ADDR=pwa-5090:9219", manifest["tasks"][1]["command"])
+
+    def test_three_hosts_make_three_ranks(self) -> None:
+        manifest, _payload = expand(["--training", "r"], ("pwa-llm", "pwa-hak", "pwa-5090"))
+        self.assertEqual(3, len(manifest["tasks"]))
+        self.assertIn("ENYO_BULLET_DISTRIBUTED_NUM_PEERS=2 ", manifest["tasks"][0]["command"])
+
+    def test_bad_host_lists_are_refused(self) -> None:
+        for hosts, coordinator in ((("pwa-hak",), ""), (("pwa-hak", "pwa-5090"), "pwa-llm")):
+            with self.subTest(hosts=hosts, coordinator=coordinator), self.assertRaises(SystemExit):
+                training.prepare_rank_per_host({"coordinator": coordinator}, gpu_hosts(*hosts))
+        with self.assertRaises(SystemExit):
+            training.prepare_rank_per_host({}, {"workers": [{"host": "a", "resources": ["cpu"]}, {"host": "b", "resources": ["cpu", "gpu"]}]})
+
+    def test_a_failed_rank_is_not_retried_alone(self) -> None:
+        template = templates.load_template(TEMPLATE)
+        options = templates.apply_template_run_defaults("train-dist", templates.parse_run_options([])[0], template)
+        self.assertEqual((False, 1, True), (options.retry_failed, options.task_attempts, options.fail_on_fail))
+
+
+class ProgressFilterTests(unittest.TestCase):
+    def test_each_sync_gets_a_progress_line_with_the_group_rate(self) -> None:
+        times = iter([100.0, 110.0, 120.0])
+        out = io.StringIO()
+        train_progress.progress_lines([
+            "distributed members=2 shard=0 batches_per_superbatch=512 of 1024 reset_optimiser=false\n",
+            "distributed sync: run=r superbatch=10\n",
+            "distributed sync: run=r superbatch=11\n",
+            "batch_size=65536 batches_per_superbatch=1024 start_superbatch=12 end_superbatch=20\n",
+            "distributed sync: run=r superbatch=12\n",
+        ], 20, out, batch_size=131072, clock=lambda: next(times))
+        lines = [line for line in out.getvalue().splitlines() if line.startswith("superbatch ")]
+        self.assertEqual(["superbatch 10/20", "superbatch 11/20 | 13422k pos/s", "superbatch 12/20 | 6711k pos/s"], lines)
+
+    def test_other_shards_report_progress_without_the_rate(self) -> None:
+        times = iter([100.0, 110.0])
+        out = io.StringIO()
+        train_progress.progress_lines([
+            "distributed members=2 shard=1 batches_per_superbatch=512 of 1024 reset_optimiser=false\n",
+            "distributed sync: run=r superbatch=10\n",
+            "distributed sync: run=r superbatch=11\n",
+        ], 20, out, batch_size=131072, clock=lambda: next(times))
+        self.assertIn("superbatch 11/20\n", out.getvalue())
+        self.assertNotIn("pos/s", out.getvalue())
+
+
+class StatusTests(unittest.TestCase):
+    def test_ranks_on_the_same_superbatch_are_not_added_up(self) -> None:
+        def rank(done: int) -> dict[str, object]:
+            return {"state": "running", "progress_data": {"kind": "metadata", "done": done, "total": 4000, "unit": "superbatches"}}
+        summary = {"metadata": {"kind": "train"}, "tasks": 2, "counts": {"done": 0}, "active": [rank(2400), rank(2401)]}
+        self.assertEqual("progress=superbatches=2400/4000", status.summary_progress(summary))
+        self.assertAlmostEqual(2400.5 / 4000, status.run_progress_fraction(summary))
+
+
+class CommandTests(unittest.TestCase):
+    def test_each_rank_runs_its_shard_and_only_the_coordinator_exports(self) -> None:
+        manifest, _payload = expand(["--training", "enyo-t"])
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, bin_dir = Path(tmp, "nnue"), Path(tmp, "bin")
+            (repo / "runs/enyo-t").mkdir(parents=True)
+            (repo / "runs/enyo-t/build.json").write_text(json.dumps({"superbatches": 3, "batch_size": 131072}))
+            (repo / "runs/enyo-t/architecture.json").write_text("{}")
+            trainer = repo / "tools/bullet/train"
+            trainer.parent.mkdir(parents=True)
+            trainer.write_text(FAKE_TRAINER)
+            trainer.chmod(0o755)
+            bin_dir.mkdir()
+            (bin_dir / "forge").symlink_to(ROOT / "forge.py")
+            env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+            for index, task in enumerate(manifest["tasks"]):
+                output = Path(tmp, f"rank{index}.checkpoint")
+                (repo / "runs/enyo-t/exported").unlink(missing_ok=True)
+                command = task["command"].replace("{output}", str(output))
+                result = subprocess.run(["bash", "-c", command], cwd=repo, env=env, capture_output=True, text=True)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertIn("superbatch 3/3", result.stdout)
+                self.assertIn('forge-train-plan {"superbatches":3', result.stdout)
+                self.assertEqual("runs/enyo-t/checkpoints/native-3", output.read_text().strip())
+                variables = (repo / f"runs/enyo-t/env.{index}").read_text()
+                self.assertIn(f"ENYO_BULLET_DISTRIBUTED_SHARD={index}\n", variables)
+                self.assertIn("ENYO_BULLET_DISTRIBUTED_ROLE=" + ("coordinator" if index == 0 else "worker"), variables)
+                self.assertEqual(index == 0, (repo / "runs/enyo-t/exported").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -252,6 +252,33 @@ folder). The training data must already be on the new host.
 The run only trains. Run `./nnue train` afterwards for the gates, SPRT and
 result commit: it finds the training complete and goes straight on.
 
+## Training On Several GPU Hosts
+
+```sh
+forge run train-dist --training enyo-32.0.3 --workers pwa-hak,pwa-5090
+```
+
+`train-dist` trains one net on every named GPU host at once (local SGD, see
+"Distributed local-SGD training" in the NNUE repo's `tools/bullet/README.md`).
+Each host runs `tools/bullet/train run` on the same `runs/TRAINING/build.json`
+and `architecture.json` (`--build`, `--arch`), does its share of every
+superbatch from the full data list, and the coordinator averages the weights
+every `--sync-every` superbatches (default 1; the build's `save_rate` must be
+a multiple). The coordinator is the first of `--workers` (`--coordinator`
+picks another); it is shard 0 and exports the net when the training ends.
+Learning rate, batch-size schedule and checkpoint numbers stay those of the
+build, so a run can start from another run's checkpoint on the same schedule.
+
+Each rank is pinned to its host. Every host needs the training data, the
+trainer built from the NNUE checkout, and, to resume, the same newest
+checkpoint under `runs/TRAINING/checkpoints` (remove a newer partial one
+first). A rank that fails is not retried alone: the others would wait for it
+and then stop, so the run stops; `forge resume` restarts every rank from the
+newest checkpoint. Do not pause one of the hosts (`forge worker set HOST:0`)
+during the training: the other ranks wait `--timeout-seconds` (default 1800)
+and then fail. Progress shows the group's superbatch and, from the
+coordinator, the group's kpos/s.
+
 ## Status
 
 ```sh

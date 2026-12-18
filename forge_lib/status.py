@@ -1463,7 +1463,9 @@ def run_cumulative_rate(summary: dict[str, Any], done: float) -> float | None:
 def summary_progress(summary: dict[str, Any]) -> str:
     if progress := spsa_summary_progress(summary):
         return progress
-    if summary_kind(summary) == "distributed-train":
+    # A train-dist run has one rank per host, every rank on the same superbatch.
+    multi_rank_train = summary_kind(summary) == "train" and (parse_int(summary.get("tasks")) or 0) > 1
+    if summary_kind(summary) == "distributed-train" or multi_rank_train:
         ranks = [
             row.get("progress_data")
             for row in summary.get("active", [])

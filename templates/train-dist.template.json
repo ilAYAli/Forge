@@ -1,0 +1,82 @@
+{
+  "schema": "forge.template.v1",
+  "name": "train-dist",
+  "kind": "train",
+  "description": "Bullet training of {training} on several GPU hosts at once (local SGD: each host trains its share of every superbatch, then the weights are averaged); stop and resume continue from the newest checkpoint on every host",
+  "resources": {
+    "timing": "fixed",
+    "threads": "{threads}",
+    "gpu": 1
+  },
+  "rank_per_host": true,
+  "run_name": "train-{training}-{timestamp}",
+  "work_dir": "{nnue_repo}",
+  "parameters": {
+    "training": {
+      "required": true,
+      "help": "NNUE training run; runs/TRAINING/build.json and architecture.json in the NNUE checkout of every host"
+    },
+    "nnue_repo": {
+      "default": "~/code/chess/nnue",
+      "help": "NNUE checkout on every GPU host; each keeps the run's checkpoints under its runs/RUN/checkpoints"
+    },
+    "threads": {
+      "type": "int",
+      "default": 20,
+      "help": "CPU threads each rank needs (trainer plus data readers)"
+    },
+    "build": {
+      "default": "",
+      "help": "Build file relative to the checkout (default runs/TRAINING/build.json); the same on every host"
+    },
+    "arch": {
+      "default": "",
+      "help": "Architecture file relative to the checkout (default runs/TRAINING/architecture.json)"
+    },
+    "coordinator": {
+      "default": "",
+      "help": "Host that averages the weights and exports the net (default: the first of --workers)"
+    },
+    "listen_port": {
+      "type": "int",
+      "default": 9219,
+      "help": "Coordinator TCP port"
+    },
+    "sync_every": {
+      "type": "int",
+      "default": 1,
+      "help": "Average the weights every N superbatches; the build's save_rate must be a multiple of it"
+    },
+    "timeout_seconds": {
+      "type": "int",
+      "default": 1800,
+      "help": "How long a rank waits for the others; covers hosts that start at different times"
+    },
+    "reset_optimiser": {
+      "type": "int",
+      "default": 0,
+      "help": "1 resets every host's AdamW state after each sync; 0 keeps each host's own"
+    }
+  },
+  "task": {
+    "split": {
+      "count": "{rank_count}"
+    },
+    "prefix": "train",
+    "label": "train:{training}",
+    "output": "{output_dir}/{task_name}.checkpoint",
+    "command": "set -euo pipefail; HOST=\"$(hostname -s)\"; BUILD='{build}'; [ -n \"$BUILD\" ] || BUILD=runs/{training}/build.json; ARCH='{arch}'; [ -n \"$ARCH\" ] || ARCH=runs/{training}/architecture.json; for FILE in \"$BUILD\" \"$ARCH\"; do if [ ! -f \"$FILE\" ]; then echo \"missing $FILE\" >&2; exit 2; fi; done; python3 -c 'import json, sys; b = json.load(open(sys.argv[1])); print(\"forge-train-plan \" + json.dumps(dict((k, b.get(k)) for k in (\"superbatches\", \"batch_size\", \"batch_size_from\")), separators=(\",\", \":\")))' \"$BUILD\" || true; TOTAL=\"$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get(\"superbatches\") or 0)' \"$BUILD\")\"; BATCH=\"$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get(\"batch_size\") or 0)' \"$BUILD\")\"; FORGE_DIR=\"$(dirname \"$(readlink -f \"$(command -v forge)\")\")\"; if [ {task_index} = 0 ]; then ROLE=\"ENYO_BULLET_DISTRIBUTED_ROLE=coordinator ENYO_BULLET_DISTRIBUTED_NUM_PEERS={peer_count} ENYO_BULLET_DISTRIBUTED_LISTEN_ADDR=0.0.0.0:{listen_port}\"; else ROLE=\"ENYO_BULLET_DISTRIBUTED_ROLE=worker ENYO_BULLET_DISTRIBUTED_COORDINATOR_ADDR={coordinator}:{listen_port}\"; fi; echo \"forge-train-rank shard={task_index} of {rank_count} host=$HOST coordinator={coordinator}\"; env $ROLE ENYO_BULLET_DISTRIBUTED_MEMBERS={rank_count} ENYO_BULLET_DISTRIBUTED_SHARD={task_index} ENYO_BULLET_DISTRIBUTED_RUN_ID={training} ENYO_BULLET_DISTRIBUTED_NODE_ID=\"$HOST\" ENYO_BULLET_DISTRIBUTED_SYNC_EVERY={sync_every} ENYO_BULLET_DISTRIBUTED_TIMEOUT_SECS={timeout_seconds} ENYO_BULLET_DISTRIBUTED_RESET_OPTIMISER={reset_optimiser} NNUE_LIVE_PROGRESS=0 tools/bullet/train run --build \"$BUILD\" --arch \"$ARCH\" 2>&1 | python3 -u \"$FORGE_DIR/forge_lib/train_progress.py\" \"$TOTAL\" \"$BATCH\"; if [ {task_index} = 0 ]; then tools/bullet/train export --build \"$BUILD\" --arch \"$ARCH\"; fi; ls -d runs/{training}/checkpoints/*-[0-9]* | sort -V | tail -n 1 > {output}",
+    "progress": {
+      "unit": "superbatches",
+      "log_regex": "superbatch\\s+(?P<done>\\d+)/(?P<total>\\d+)(?:\\s+\\|\\s+(?P<kpos>[0-9.]+)k pos/s)?",
+      "series": [
+        {
+          "name": "kpos/s",
+          "field": "kpos",
+          "x": "done",
+          "scale": "linear"
+        }
+      ]
+    }
+  }
+}

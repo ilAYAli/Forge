@@ -13,6 +13,8 @@ from .task_inputs import attach_pgn_task_inputs
 from .source_artifacts import attach_source_artifacts
 from .training import (
     attach_distributed_train_inputs,
+    attach_rank_hosts,
+    prepare_rank_per_host,
     distributed_train_workers_payload,
     prepare_distributed_train_parameters,
 )
@@ -995,7 +997,7 @@ def parse_run_options(raw_args: list[str]) -> tuple[argparse.Namespace, list[str
 def apply_template_run_defaults(
     template_name: str, run_options: argparse.Namespace, template: dict[str, Any] | None = None
 ) -> argparse.Namespace:
-    if template_name == "train":
+    if template_name == "train" or (isinstance(template, dict) and template.get("rank_per_host") is True):
         # Distributed ranks are one synchronized job, not independent retryable
         # tasks.  A retry of only one rank corrupts the next sync round.
         run_options.retry_failed = False
@@ -1813,6 +1815,15 @@ def cmd_template_run(args: argparse.Namespace) -> int:
             workers_payload_from_arg(workers_arg, default_ok=False)
         )
         params = prepare_distributed_train_parameters(params, train_workers_payload)
+    elif template.get("rank_per_host") is True:
+        from .workers import workers_payload_from_arg
+
+        params = parse_template_parameters(template_name, template, template_args)
+        params = derived_template_parameters(template, params)
+        workers_arg = resolved_workers_arg(run_options, config)
+        params, train_workers_payload = prepare_rank_per_host(
+            params, workers_payload_from_arg(workers_arg, default_ok=False),
+        )
     elif template_name == "sprt":
         params = parse_sprt_template_parameters(template_name, template, template_args)
         shards_supplied = template_parameter_supplied(template, template_args, {"shards"})
@@ -1962,6 +1973,10 @@ def cmd_template_run(args: argparse.Namespace) -> int:
         if train_workers_payload is None:
             raise RuntimeError("distributed train workers were not resolved")
         attach_distributed_train_inputs(manifest, train_workers_payload)
+    elif template.get("rank_per_host") is True:
+        if train_workers_payload is None:
+            raise RuntimeError("distributed train workers were not resolved")
+        attach_rank_hosts(manifest, train_workers_payload)
     finalizer = manifest.get("finalize")
     if isinstance(finalizer, dict) and finalizer.get("type") == "bullet-labels":
         finalizer["replace"] = bool(run_options.replace)
@@ -1987,11 +2002,11 @@ def cmd_template_run(args: argparse.Namespace) -> int:
     with tempfile.TemporaryDirectory(prefix="forge-template-") as tmp:
         manifest_path = Path(tmp) / f"{manifest['name']}.manifest.json"
         write_json(manifest_path, manifest)
-        if template_name in {"sprt", "selfplay", "spsa", "train"}:
+        if template_name in {"sprt", "selfplay", "spsa", "train"} or template.get("rank_per_host") is True:
             workers_path = Path(tmp) / "workers.json"
             if template_name == "spsa":
                 worker_payload = spsa_workers_payload or spsa_worker_slots_payload(workers_arg, template_resources(template, params))
-            elif template_name == "train":
+            elif template_name == "train" or template.get("rank_per_host") is True:
                 worker_payload = train_workers_payload
             else:
                 worker_payload = (

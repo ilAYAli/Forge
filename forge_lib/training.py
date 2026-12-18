@@ -84,6 +84,40 @@ def prepare_distributed_train_parameters(
     return prepared
 
 
+def prepare_rank_per_host(
+    params: dict[str, Any],
+    workers_payload: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """One rank per selected GPU host, the coordinator first (shard 0).
+
+    For a template with ``"rank_per_host": true``: every rank reads the same
+    build and full data list and takes shard k of K, so only the host list,
+    its order and the coordinator are decided here.
+    """
+    payload = distributed_train_workers_payload(workers_payload)
+    workers = worker_records_from_payload(payload, label="distributed train workers")
+    hosts = [worker_host(worker) for worker in workers]
+    coordinator = str(params.get("coordinator") or "").strip() or hosts[0]
+    if coordinator not in hosts:
+        raise SystemExit(
+            f"distributed train coordinator {coordinator!r} is not among selected workers: {', '.join(hosts)}"
+        )
+    ordered = sorted(workers, key=lambda worker: worker_host(worker) != coordinator)
+    prepared = {**params, "coordinator": coordinator, "rank_count": len(hosts), "peer_count": len(hosts) - 1}
+    return prepared, workers_payload_from_records(ordered)
+
+
+def attach_rank_hosts(manifest: dict[str, Any], workers_payload: dict[str, Any]) -> None:
+    """Rank k runs only on host k: its checkpoints and its data shard stay there."""
+    tasks = manifest.get("tasks")
+    hosts = [worker_host(worker) for worker in worker_records_from_payload(workers_payload, label="distributed train workers")]
+    if not isinstance(tasks, list) or len(tasks) != len(hosts):
+        raise ValueError("distributed train must have exactly one task per selected host")
+    for task, host in zip(tasks, hosts):
+        task["claim_worker"] = host
+        task["strict_claim_worker"] = True
+
+
 def attach_distributed_train_inputs(
     manifest: dict[str, Any],
     workers_payload: dict[str, Any],
