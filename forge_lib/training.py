@@ -94,7 +94,12 @@ def prepare_rank_per_host(
     build and full data list and takes shard k of K, so only the host list,
     its order and the coordinator are decided here.
     """
-    payload = distributed_train_workers_payload(workers_payload)
+    try:
+        payload = distributed_train_workers_payload(workers_payload)
+    except SystemExit as exc:
+        if "at least two" in str(exc):
+            raise SystemExit("train-dist needs at least two GPU hosts; for one host use train-gpu") from None
+        raise
     workers = worker_records_from_payload(payload, label="distributed train workers")
     hosts = [worker_host(worker) for worker in workers]
     coordinator = str(params.get("coordinator") or "").strip() or hosts[0]

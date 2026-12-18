@@ -40,6 +40,7 @@ def progress_lines(
     batches = 1024
     shard = 0
     last: tuple[int, float] | None = None
+    intervals = 0
     for line in lines:
         out.write(line)
         sync = SYNC_RE.search(line)
@@ -52,7 +53,10 @@ def progress_lines(
             now = clock()
             rate = ""
             # Only shard 0 reports the group's rate: the run graph would add up every rank's.
-            if shard == 0 and last is not None and superbatch > last[0] and now > last[1] and batch_size:
+            # The first interval also holds the data loaders' startup (60-90 s): no rate for it.
+            if last is not None and superbatch > last[0]:
+                intervals += 1
+            if shard == 0 and intervals >= 2 and last is not None and superbatch > last[0] and now > last[1] and batch_size:
                 kpos = (superbatch - last[0]) * batches * batch_size / (now - last[1]) / 1000
                 rate = " | %.0fk pos/s" % kpos
             out.write("superbatch %d/%d%s\n" % (superbatch, total, rate))

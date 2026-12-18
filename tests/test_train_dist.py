@@ -77,6 +77,8 @@ class TemplateTests(unittest.TestCase):
         self.assertIn("ENYO_BULLET_DISTRIBUTED_NUM_PEERS=2 ", manifest["tasks"][0]["command"])
 
     def test_bad_host_lists_are_refused(self) -> None:
+        with self.assertRaisesRegex(SystemExit, "for one host use train-gpu"):
+            training.prepare_rank_per_host({}, gpu_hosts("pwa-hak"))
         for hosts, coordinator in ((("pwa-hak",), ""), (("pwa-hak", "pwa-5090"), "pwa-llm")):
             with self.subTest(hosts=hosts, coordinator=coordinator), self.assertRaises(SystemExit):
                 training.prepare_rank_per_host({"coordinator": coordinator}, gpu_hosts(*hosts))
@@ -91,17 +93,19 @@ class TemplateTests(unittest.TestCase):
 
 class ProgressFilterTests(unittest.TestCase):
     def test_each_sync_gets_a_progress_line_with_the_group_rate(self) -> None:
-        times = iter([100.0, 110.0, 120.0])
+        times = iter([0.0, 90.0, 100.0, 110.0])  # the first interval holds the loaders' startup
         out = io.StringIO()
         train_progress.progress_lines([
             "distributed members=2 shard=0 batches_per_superbatch=512 of 1024 reset_optimiser=false\n",
+            "distributed sync: run=r superbatch=9\n",
             "distributed sync: run=r superbatch=10\n",
             "distributed sync: run=r superbatch=11\n",
             "batch_size=65536 batches_per_superbatch=1024 start_superbatch=12 end_superbatch=20\n",
             "distributed sync: run=r superbatch=12\n",
         ], 20, out, batch_size=131072, clock=lambda: next(times))
         lines = [line for line in out.getvalue().splitlines() if line.startswith("superbatch ")]
-        self.assertEqual(["superbatch 10/20", "superbatch 11/20 | 13422k pos/s", "superbatch 12/20 | 6711k pos/s"], lines)
+        self.assertEqual(["superbatch 9/20", "superbatch 10/20", "superbatch 11/20 | 13422k pos/s",
+                          "superbatch 12/20 | 6711k pos/s"], lines)
 
     def test_other_shards_report_progress_without_the_rate(self) -> None:
         times = iter([100.0, 110.0])
