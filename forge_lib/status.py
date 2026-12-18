@@ -2312,7 +2312,7 @@ def run_progress_fraction(summary: dict[str, Any]) -> float | None:
     progress_totals = summary.get("progress_totals")
     progress_done = summary.get("progress_done")
     if not isinstance(progress_totals, dict) or not progress_totals:
-        return None
+        return task_progress_fraction(summary)
     active_by_unit: dict[str, int] = {}
     for row in summary.get("active", []):
         if row.get("state", "running") != "running":
@@ -2334,6 +2334,34 @@ def run_progress_fraction(summary: dict[str, Any]) -> float | None:
         total_weight += total
         done_weight += done
     return done_weight / total_weight if total_weight > 0 else None
+
+def task_progress_fraction(summary: dict[str, Any]) -> float | None:
+    """Without per-unit totals: done tasks count whole, running ones by their own done/total.
+
+    A training is one task for days; counting finished tasks alone leaves its
+    bar at 0 until the end, while its log says superbatches=2350/4000.
+    None when no running task reports a total: the task count is used then.
+    """
+    tasks = parse_int(summary.get("tasks"))
+    counts = summary.get("counts")
+    if not tasks or tasks <= 0 or not isinstance(counts, dict):
+        return None
+    partial = 0.0
+    measured = False
+    for row in summary.get("active", []):
+        if row.get("state", "running") != "running":
+            continue
+        data = row.get("progress_data")
+        if not isinstance(data, dict):
+            continue
+        done, total = parse_float(data.get("done")), parse_float(data.get("total"))
+        if done is None or total is None or total <= 0:
+            continue
+        partial += max(0.0, min(1.0, done / total))
+        measured = True
+    if not measured:
+        return None
+    return min(1.0, (int(counts.get("done") or 0) + partial) / tasks)
 
 def sprt_decision_fields(summary: dict[str, Any]) -> list[str]:
     """``H0 accepted`` / ``H1 accepted`` when an SPRT stopped at a bound."""
