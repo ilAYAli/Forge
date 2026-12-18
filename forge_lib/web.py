@@ -82,12 +82,12 @@ _HTML = r"""<!DOCTYPE html>
     /* run card */
     .run { border: 1px solid var(--border); border-radius: 7px; overflow: hidden; }
     .run:has(.actions-menu[open]) { overflow: visible; position: relative; z-index: 30; }
-    .run.current { border-color: #2a3848; }
+    .run.current { border-color: #2e4a37; }
     .run.stopping { border-color: rgba(200,142,74,.65); }
     .run.failed  { border-color: #3d2424; }
     .run.stopped-early { border-color: rgba(200,142,74,.65); }
     .run.done    { border-color: var(--border); opacity: .65; }
-    .run.queued  { border-color: #5b4a8a; box-shadow: inset 3px 0 0 rgba(150,120,230,.85); }
+    .run.queued  { border-color: rgba(212,168,34,.5); box-shadow: inset 3px 0 0 rgba(212,168,34,.85); }
     .run.expanded {
       border-color: #314252;
       box-shadow: inset 3px 0 0 rgba(90,158,207,.72), inset 0 0 0 1px rgba(90,158,207,.16);
@@ -101,14 +101,16 @@ _HTML = r"""<!DOCTYPE html>
     .run-hdr { user-select: text; background: #1b1b21; padding: 8px 12px;
                cursor: pointer; border-bottom: 1px solid #2b2b32; }
     .run-hdr:hover { background: #22222a; }
-    /* a queued run waits its turn: a violet header tells it from the active runs */
-    .run.queued .run-hdr { background: #2b2442; border-bottom-color: #4a3f6e; }
-    .run.queued .run-hdr:hover { background: #332b4e; }
+    /* active runs are faintly green; a queued run waits its turn in yellow */
+    .run.current .run-hdr { background: #1a221d; border-bottom-color: #2a3a2f; }
+    .run.current .run-hdr:hover { background: #202a23; }
+    .run.queued .run-hdr { background: #29251a; border-bottom-color: #4a4122; }
+    .run.queued .run-hdr:hover { background: #312c1e; }
     .run.expanded .run-hdr { background: #20282b; border-bottom-color: #39474d; }
     .run.expanded .run-hdr:hover { background: #253035; }
-    .run.queued.expanded { border-color: #6a58a0; box-shadow: inset 3px 0 0 rgba(150,120,230,.85), inset 0 0 0 1px rgba(150,120,230,.18); }
-    .run.queued.expanded .run-hdr { background: #2f2748; border-bottom-color: #54487c; }
-    .run.queued.expanded .run-hdr:hover { background: #372e54; }
+    .run.queued.expanded { border-color: rgba(212,168,34,.6); box-shadow: inset 3px 0 0 rgba(212,168,34,.85), inset 0 0 0 1px rgba(212,168,34,.16); }
+    .run.queued.expanded .run-hdr { background: #2d281b; border-bottom-color: #54491f; }
+    .run.queued.expanded .run-hdr:hover { background: #352f1f; }
     .run.stopped-early .run-hdr { background: rgba(200,142,74,.12); }
     .run.stopped-early .run-hdr:hover { background: rgba(200,142,74,.17); }
     .run.stopped-early.expanded .run-hdr { background: rgba(200,142,74,.2); border-bottom-color: rgba(200,142,74,.34); }
@@ -125,11 +127,11 @@ _HTML = r"""<!DOCTYPE html>
     .run-spacer { flex: 1; min-width: 0; }
     .verdict-warn { color: var(--yel); font-weight: 600; }
     .badge { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 10px; flex-shrink: 0; }
-    .badge.current { background: rgba(212,168,34,.15); color: var(--yel); }
+    .badge.current { background: rgba(77,179,106,.16); color: var(--grn); }
     .badge.stopping { background: rgba(200,142,74,.16); color: var(--warn); }
     .badge.failed  { background: rgba(217,95,95,.15);  color: var(--red); }
     .badge.done    { background: rgba(77,179,106,.12);  color: var(--grn); }
-    .badge.queued  { background: rgba(118,118,128,.15); color: var(--dim); }
+    .badge.queued  { background: rgba(212,168,34,.14); color: var(--yel); }
     .badge.stopped { background: rgba(200,142,74,.16); color: var(--warn); }
     .badge.empty   { background: rgba(118,118,128,.12); color: var(--dim); }
     /* summary line below the run name — always visible */
