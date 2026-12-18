@@ -82,12 +82,12 @@ _HTML = r"""<!DOCTYPE html>
     /* run card */
     .run { border: 1px solid var(--border); border-radius: 7px; overflow: hidden; }
     .run:has(.actions-menu[open]) { overflow: visible; position: relative; z-index: 30; }
-    .run.current { border-color: #3a6046; box-shadow: inset 3px 0 0 rgba(77,179,106,.75); }
+    .run.current { border-color: rgba(77,179,106,.6); }
     .run.stopping { border-color: rgba(200,142,74,.65); }
     .run.failed  { border-color: #3d2424; }
     .run.stopped-early { border-color: rgba(200,142,74,.65); }
     .run.done    { border-color: var(--border); opacity: .65; }
-    .run.queued  { border-color: rgba(212,168,34,.5); box-shadow: inset 3px 0 0 rgba(212,168,34,.85); }
+    .run.queued  { border-color: rgba(212,168,34,.6); }
     .run.expanded {
       border-color: #314252;
       box-shadow: inset 3px 0 0 rgba(90,158,207,.72), inset 0 0 0 1px rgba(90,158,207,.16);
@@ -101,19 +101,11 @@ _HTML = r"""<!DOCTYPE html>
     .run-hdr { user-select: text; background: #1b1b21; padding: 8px 12px;
                cursor: pointer; border-bottom: 1px solid #2b2b32; }
     .run-hdr:hover { background: #22222a; }
-    /* active runs are faintly green; a queued run waits its turn in yellow */
-    .run.current .run-hdr { background: #1c2920; border-bottom-color: #2f4a37; }
-    .run.current .run-hdr:hover { background: #213026; }
-    .run.queued .run-hdr { background: #29251a; border-bottom-color: #4a4122; }
-    .run.queued .run-hdr:hover { background: #312c1e; }
     .run.expanded .run-hdr { background: #20282b; border-bottom-color: #39474d; }
     .run.expanded .run-hdr:hover { background: #253035; }
-    .run.current.expanded { border-color: #44704f; box-shadow: inset 3px 0 0 rgba(77,179,106,.8), inset 0 0 0 1px rgba(77,179,106,.16); }
-    .run.current.expanded .run-hdr { background: #1f2f24; border-bottom-color: #3a5a43; }
-    .run.current.expanded .run-hdr:hover { background: #24372a; }
-    .run.queued.expanded { border-color: rgba(212,168,34,.6); box-shadow: inset 3px 0 0 rgba(212,168,34,.85), inset 0 0 0 1px rgba(212,168,34,.16); }
-    .run.queued.expanded .run-hdr { background: #2d281b; border-bottom-color: #54491f; }
-    .run.queued.expanded .run-hdr:hover { background: #352f1f; }
+    /* the border tells the state, also when the run is open: green active, yellow queued */
+    .run.current.expanded { border-color: rgba(77,179,106,.7); }
+    .run.queued.expanded { border-color: rgba(212,168,34,.7); }
     .run.stopped-early .run-hdr { background: rgba(200,142,74,.12); }
     .run.stopped-early .run-hdr:hover { background: rgba(200,142,74,.17); }
     .run.stopped-early.expanded .run-hdr { background: rgba(200,142,74,.2); border-bottom-color: rgba(200,142,74,.34); }
