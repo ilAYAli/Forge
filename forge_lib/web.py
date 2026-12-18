@@ -336,6 +336,28 @@ _HTML = r"""<!DOCTYPE html>
 
     .empty { color: var(--dim); padding: 10px 0; font-size: 13px; }
 
+    /* host limits: one row per group of hosts with the same limit */
+    .limits { border: 1px solid rgba(212,168,34,.35); border-radius: 7px; background: #17150f;
+              padding: 6px 12px 4px; font-size: 13px; }
+    .limits-title { color: var(--yel); font-size: 11px; font-weight: 700; letter-spacing: .08em;
+                    text-transform: uppercase; margin-bottom: 2px; }
+    .limit-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 5px 0; }
+    .limit-row + .limit-row { border-top: 1px solid #2a2618; }
+    .limit-hosts { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+    .limit-host { background: var(--bg3); color: var(--text); border-radius: 4px; padding: 0 7px;
+                  font-weight: 600; }
+    .limit-pill { font-size: 11px; font-weight: 700; padding: 1px 8px; border-radius: 10px;
+                  background: rgba(212,168,34,.14); color: var(--yel); white-space: nowrap; }
+    .limit-pill.paused { background: rgba(200,142,74,.18); color: #c88e4a; }
+    .limit-reason { color: var(--text); min-width: 0; }
+    .limit-reason code { color: var(--blu); font-family: var(--font); }
+    .limit-tag { color: var(--dim); font-size: 11px; border: 1px solid var(--border); border-radius: 4px;
+                 padding: 0 5px; }
+    .limit-meta { color: var(--dim); font-size: 12px; margin-left: auto; display: inline-flex;
+                  align-items: center; gap: 8px; white-space: nowrap; }
+    .limit-time { width: 64px; height: 3px; background: var(--bg3); border-radius: 2px; overflow: hidden; }
+    .limit-time > div { height: 100%; background: rgba(212,168,34,.7); }
+
     /* run actions menu */
     .run-actions { position: relative; flex-shrink: 0; }
     .actions-menu { position: relative; }
@@ -2620,6 +2642,64 @@ _HTML = r"""<!DOCTYPE html>
       return `<div class="history-nav ${position}"><span class="history-label">history</span><button ${historyData.page<=0?'disabled':''} onclick="loadHistory(${historyData.page-1})">previous</button><span>${historyData.page+1} / ${pages}</span><button ${historyData.page+1>=historyData.pages?'disabled':''} onclick="loadHistory(${historyData.page+1})">next</button></div>`;
     }
 
+    // Host limits as rows: hosts, the limit, why, and when it ends (with a bar for a timed one).
+    function hostLimitsHtml(rows, texts) {
+      const clock = epoch => {
+        const d = new Date(epoch * 1000);
+        const hm = d.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', hour12: false});
+        return d.toDateString() === new Date().toDateString() ? hm
+          : `${d.toLocaleDateString([], {day: '2-digit', month: 'short'})} ${hm}`;
+      };
+      const left = seconds => {
+        const m = Math.max(0, Math.round(seconds / 60));
+        return m >= 60 ? `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m` : `${m}m`;
+      };
+      const reasonHtml = row => {
+        const reason = String(row.reason || '');
+        const owner = String(row.owner || '');
+        const run = owner.startsWith('run:') ? owner.slice(4) : '';
+        let html;
+        if (run && reason.includes(run)) {
+          // "taken by RUN [run:RUN]" says the run twice: show it once.
+          html = esc(reason).replace(esc(run), `<code>${esc(run)}</code>`);
+        } else {
+          html = esc(reason);
+          if (owner) html += `${html ? ' ' : ''}<span class="limit-tag">${esc(owner)}</span>`;
+        }
+        if (row.set_aside) html += ` <span class="limit-tag">set aside for the host's other limit</span>`;
+        else if (row.soft) html += ` <span class="limit-tag">soft</span>`;
+        if (row.then) html += ` <span class="limit-tag">then ${esc(row.then)}</span>`;
+        return html;
+      };
+      const now = Date.now() / 1000;
+      const body = Array.isArray(rows) && rows.length
+        ? rows.map(row => {
+          const hosts = `<span class="limit-hosts">${(row.hosts || []).map(h => `<span class="limit-host">${esc(h)}</span>`).join('')}</span>`;
+          if (row.note) return `<div class="limit-row">${hosts}<span class="limit-reason">${esc(row.note)}</span></div>`;
+          const limit = String(row.limit_text || row.limit || '').replace(/^limited to /, '');
+          const meta = [];
+          if (row.since) meta.push(`since ${esc(row.since)}${row.by ? ` by ${esc(row.by)}` : ''}`);
+          else if (row.by) meta.push(`by ${esc(row.by)}`);
+          const until = Number(row.until_epoch), since = Number(row.since_epoch);
+          let bar = '';
+          if (Number.isFinite(until) && until > 0) {
+            meta.push(`ends ${clock(until)} <span style="color:var(--text)">(${left(until - now)})</span>`);
+            if (Number.isFinite(since) && until > since) {
+              const done = Math.max(0, Math.min(100, (now - since) / (until - since) * 100));
+              bar = `<span class="limit-time" title="${done.toFixed(0)}% of the limit has passed"><div style="width:${done.toFixed(1)}%"></div></span>`;
+            }
+          }
+          return `<div class="limit-row">${hosts}`
+            + `<span class="limit-pill${row.paused ? ' paused' : ''}">${esc(limit)}</span>`
+            + `<span class="limit-reason">${reasonHtml(row)}</span>`
+            + `<span class="limit-meta">${meta.join(' · ')}${bar}</span></div>`;
+        }).join('')
+        : (texts || []).map(text => `<div class="limit-row"><span class="limit-reason">${esc(text)}</span></div>`).join('');
+      if (!body) return '';
+      const count = Array.isArray(rows) && rows.length ? rows.length : (texts || []).length;
+      return `<div class="limits"><div class="limits-title">host limit${count === 1 ? '' : 's'}</div>${body}</div>`;
+    }
+
     function renderDashboard() {
       if (shouldDeferRefreshForSelection()) return;
       saveState();
@@ -2658,9 +2738,8 @@ _HTML = r"""<!DOCTYPE html>
         ? statusData.collapsed_failures.map(String).filter(Boolean)
         : [];
       const hostLimits = Array.isArray(statusData.host_limits) ? statusData.host_limits.map(String) : [];
-      if (hostLimits.length > 0) {
-        parts.unshift(`<div class="empty" style="color:var(--yel)">${hostLimits.map(text => `host limit: ${esc(text)}`).join('<br>')}</div>`);
-      }
+      const limitsHtml = hostLimitsHtml(statusData.host_limit_rows, hostLimits);
+      if (limitsHtml) parts.unshift(limitsHtml);
       if (collapsedFailures.length > 0) {
         const n = collapsedFailures.length;
         const failedRuns = collapsedFailures.map(run =>

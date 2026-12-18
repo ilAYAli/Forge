@@ -377,15 +377,14 @@ def _limit_text(limit: Any) -> str:
     return f"limited to {text}"
 
 
-def describe_holds(
+def hold_groups(
     holds: dict[str, dict[str, Any]], now: float | None = None, *, then: dict[str, str] | None = None,
-) -> list[str]:
-    """One line per group of hosts with the same limit, reason, origin and end.
+) -> list[dict[str, Any]]:
+    """Hosts with the same limit, reason, origin and end, as one record each.
 
-    Several hosts are often limited together (``worker set a,b,c:0``); listing
-    each with its own copy of the reason and time is unreadable.  Takes
-    ``{host: hold}`` or, to list every owner's hold, ``{host: {owner: hold}}``.
-    ``then`` says what a host does when its pause ends.
+    Takes ``{host: hold}`` or, to list every owner's hold, ``{host: {owner: hold}}``.
+    ``then`` says what a host does when its pause ends.  The record keeps the
+    parts apart (limit, reason, owner, times) so the web page can lay them out.
     """
     now = time.time() if now is None else now
     entries: list[tuple[str, dict[str, Any]]] = []
@@ -396,42 +395,80 @@ def describe_holds(
             aside = set_aside_owners(value)
             entries.extend((host, {**hold, "owner": owner, "set_aside": owner in aside})
                            for owner, hold in sorted(value.items()))
-    groups: dict[tuple[Any, ...], list[str]] = {}
+    groups: dict[tuple[Any, ...], dict[str, Any]] = {}
     for host, hold in entries:
         since = hold.get("since_epoch")
         until = hold.get("until_epoch")
         owner = str(hold.get("owner") or "")
         reason = str(hold.get("reason") or "")
-        if owner and owner not in {reason, MANUAL_OWNER}:
-            reason = f"{reason} [{owner}]" if reason else owner
-        if hold.get("set_aside"):
-            reason = f"{reason}, set aside for the host's other limit" if reason else "set aside for the host's other limit"
-        elif hold.get("soft"):
-            reason = f"{reason}, soft" if reason else "soft"
+        shown_owner = owner if owner and owner not in {reason, MANUAL_OWNER} else ""
+        pause = limit_is_pause(hold.get("limit"))
+        after = (then or {}).get(host, "") if pause and not hold.get("set_aside") else ""
         key = (
             str(hold.get("limit")),
             reason,
+            shown_owner,
+            bool(hold.get("set_aside")),
+            bool(hold.get("soft")) and not hold.get("set_aside"),
             str(hold.get("by") or ""),
             None if since is None else time.strftime("%H:%M", time.localtime(float(since))),
             None if until is None else max(0, int((float(until) - now) // 60)),
-            (then or {}).get(host, "") if limit_is_pause(hold.get("limit")) and not hold.get("set_aside") else "",
+            after,
         )
-        groups.setdefault(key, []).append(host)
-    lines = []
-    for (limit, reason, by, since, minutes, after), hosts in groups.items():
-        details = [reason] if reason else []
-        origin = " ".join(part for part in (
-            f"since {since}" if since is not None else "",
-            f"by {by}" if by else "",
-        ) if part)
-        if origin:
-            details.append(origin)
-        if minutes is not None:
-            details.append(f"ends in {minutes // 60}h{minutes % 60:02d}m")
-        if after:
-            details.append(f"then {after}")
-        text = f"{_limit_text(limit)}: {', '.join(hosts)}"
-        if details:
-            text += f" \u2014 {', '.join(details)}"
-        lines.append(text)
-    return lines
+        group = groups.get(key)
+        if group is None:
+            group = groups[key] = {
+                "hosts": [],
+                "limit": str(hold.get("limit")),
+                "limit_text": _limit_text(hold.get("limit")),
+                "paused": pause,
+                "reason": reason,
+                "owner": shown_owner,
+                "set_aside": key[3],
+                "soft": key[4],
+                "by": key[5],
+                "since": key[6],
+                "since_epoch": None if since is None else float(since),
+                "until_epoch": None if until is None else float(until),
+                "minutes": key[7],
+                "then": after,
+            }
+        group["hosts"].append(host)
+    return list(groups.values())
+
+
+def describe_hold_group(group: dict[str, Any]) -> str:
+    reason = group["reason"]
+    if group["owner"]:
+        reason = f"{reason} [{group['owner']}]" if reason else group["owner"]
+    if group["set_aside"]:
+        reason = f"{reason}, set aside for the host's other limit" if reason else "set aside for the host's other limit"
+    elif group["soft"]:
+        reason = f"{reason}, soft" if reason else "soft"
+    details = [reason] if reason else []
+    origin = " ".join(part for part in (
+        f"since {group['since']}" if group["since"] is not None else "",
+        f"by {group['by']}" if group["by"] else "",
+    ) if part)
+    if origin:
+        details.append(origin)
+    minutes = group["minutes"]
+    if minutes is not None:
+        details.append(f"ends in {minutes // 60}h{minutes % 60:02d}m")
+    if group["then"]:
+        details.append(f"then {group['then']}")
+    text = f"{group['limit_text']}: {', '.join(group['hosts'])}"
+    if details:
+        text += f" \u2014 {', '.join(details)}"
+    return text
+
+
+def describe_holds(
+    holds: dict[str, dict[str, Any]], now: float | None = None, *, then: dict[str, str] | None = None,
+) -> list[str]:
+    """One line per group of hosts with the same limit, reason, origin and end.
+
+    Several hosts are often limited together (``worker set a,b,c:0``); listing
+    each with its own copy of the reason and time is unreadable.
+    """
+    return [describe_hold_group(group) for group in hold_groups(holds, now, then=then)]

@@ -36,15 +36,23 @@ PROGRESS_GRAPH_SERIES_OPTION_KEYS = {
 }
 
 
-def host_limit_texts() -> list[str]:
+def host_limit_texts(rows: list[dict[str, Any]] | None = None) -> list[str]:
+    from .holds import describe_hold_group
+
+    return [
+        f"{row['hosts'][0]} {row['note']}" if "note" in row else describe_hold_group(row)
+        for row in (host_limit_rows() if rows is None else rows)
+    ]
+
+def host_limit_rows() -> list[dict[str, Any]]:
+    """The host limits as records, for the web page; host_limit_texts is the same as text."""
     from .catch_up import describe_waiting, paused_hosts
-    from .holds import active_owned_holds, describe_holds
+    from .holds import active_owned_holds, hold_groups
 
     then = describe_waiting()
     paused = paused_hosts()
-    return describe_holds(active_owned_holds(), then=then) + [
-        # The pause is over but the host could not be reached yet.
-        f"{host} {text}" for host, text in then.items() if host not in paused
+    return hold_groups(active_owned_holds(), then=then) + [
+        {"hosts": [host], "note": text} for host, text in then.items() if host not in paused
     ]
 
 def print_holds() -> None:
@@ -2475,7 +2483,8 @@ def print_run_status(
             "runs": runs_payload,
             "collapsed_failures": [str(item["run"]) for item in collapsed_failures],
             "collapsed_failures_count": len(collapsed_failures),
-            "host_limits": host_limit_texts(),
+            "host_limits": host_limit_texts(limit_rows := host_limit_rows()),
+            "host_limit_rows": limit_rows,
             "speed_runs": speed_run_payloads(),
         }
         print(json.dumps(payload, sort_keys=True))
