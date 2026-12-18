@@ -5951,7 +5951,7 @@ def run_limit_lines(summary: dict[str, Any]) -> list[str]:
             detail += f", ends {time.strftime('%H:%M', time.localtime(float(hold['until_epoch'])))}"
         per_task = task_thread_cost(hardware, task)
         if per_task:
-            detail += f"; a task needs {per_task} threads"
+            detail += f"; a task needs {per_task} thread{'' if per_task == 1 else 's'}"
         lines.append(f"limited: {host} {slots}" + (f" of {full}" if full is not None else "") + f" ({detail})")
     return lines + cloud_lines
 
