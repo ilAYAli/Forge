@@ -2678,9 +2678,11 @@ _HTML = r"""<!DOCTYPE html>
           if (row.note) return `<div class="limit-row">${hosts}<span class="limit-reason">${esc(row.note)}</span></div>`;
           const limit = String(row.limit_text || row.limit || '').replace(/^limited to /, '');
           const meta = [];
-          if (row.since) meta.push(`since ${esc(row.since)}${row.by ? ` by ${esc(row.by)}` : ''}`);
-          else if (row.by) meta.push(`by ${esc(row.by)}`);
           const until = Number(row.until_epoch), since = Number(row.since_epoch);
+          // A limit set days ago says so: "since 15 Dec 17:33", not a bare "17:33".
+          const sinceText = Number.isFinite(since) && since > 0 ? clock(since) : String(row.since || '');
+          if (sinceText) meta.push(`since ${esc(sinceText)}${row.by ? ` by ${esc(row.by)}` : ''}`);
+          else if (row.by) meta.push(`by ${esc(row.by)}`);
           let bar = '';
           if (Number.isFinite(until) && until > 0) {
             meta.push(`ends ${clock(until)} <span style="color:var(--text)">(${left(until - now)})</span>`);

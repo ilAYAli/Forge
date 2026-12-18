@@ -52,7 +52,7 @@ class HostLimitsHtmlTests(unittest.TestCase):
         self.assertEqual(1, html.count(f"<code>{RUN}</code>"))
         self.assertNotIn(f"run:{RUN}", html)
         self.assertIn('<span class="limit-pill">8 threads</span>', html)
-        self.assertIn("since 12:51 by pwa-llm", html)
+        self.assertIn(f"since {time.strftime('%H:%M', time.localtime(now - 600))} by pwa-llm", html)
         self.assertIn("(14m)", html)
         self.assertIn('class="limit-time"', html)
         self.assertIn(">host limit<", html)
@@ -63,6 +63,13 @@ class HostLimitsHtmlTests(unittest.TestCase):
         self.assertIn("keep the desktop responsive", html)
         self.assertNotIn("limit-time", html)
         self.assertNotIn("ends", html)
+
+    def test_a_limit_from_an_earlier_day_shows_its_date(self) -> None:
+        then = time.time() - 3 * 86400
+        html = self.render([{"hosts": ["pwa-mbp"], "limit": "6", "limit_text": "limited to 6 threads",
+                             "reason": "", "by": "pwa-llm", "since": "17:33", "since_epoch": then}])
+        day = str(time.localtime(then).tm_mday)
+        self.assertRegex(html, rf"since (\w+ 0?{day}|0?{day} \w+) \d\d:\d\d by pwa-llm")
 
     def test_a_pause_is_marked(self) -> None:
         html = self.render([{"hosts": ["a", "b"], "limit": "0", "limit_text": "paused", "paused": True, "reason": ""}])
