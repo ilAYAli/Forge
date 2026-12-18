@@ -403,7 +403,76 @@ def cmd_update(args: argparse.Namespace) -> int:
         if update_token_refused(result.stderr):
             print(f"  GitHub refused {label}'s read-only token; it may have expired or been revoked. "
                   "Replace ~/.config/git/github-readonly-credentials on the worker.", file=sys.stderr)
+    web = restart_stale_web()
+    if web:
+        print(web, file=sys.stderr if web.startswith("web: FAILED") else sys.stdout)
     return 1 if failed else 0
+
+WEB_SERVICE = "forge-web.service"
+
+
+def web_service_main_pid() -> int | None:
+    """The pid of this host's running forge-web.service, or None (no systemd, unit not running)."""
+    if not shutil.which("systemctl"):
+        return None
+    try:
+        result = subprocess.run(
+            ["systemctl", "--user", "show", WEB_SERVICE, "-p", "MainPID", "--value"],
+            capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    pid = parse_int(result.stdout.strip()) if result.returncode == 0 else None
+    return pid if pid else None
+
+
+def process_started_epoch(pid: int) -> float | None:
+    try:
+        result = subprocess.run(["ps", "-o", "etimes=", "-p", str(pid)], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    elapsed = parse_float(result.stdout.strip()) if result.returncode == 0 else None
+    return time.time() - elapsed if elapsed is not None else None
+
+
+def newest_code_mtime(repo: Path) -> float:
+    files = [repo / "forge.py", *(repo / "forge_lib").rglob("*.py")]
+    return max((path.stat().st_mtime for path in files if path.is_file()), default=0.0)
+
+
+def inside_web_service() -> bool:
+    try:
+        return WEB_SERVICE in Path("/proc/self/cgroup").read_text(encoding="utf-8")
+    except OSError:
+        return False
+
+
+def restart_stale_web() -> str | None:
+    """Restart forge-web.service when its code changed after it started.
+
+    The dashboard is a long-running process: an update that changes the code
+    on disk leaves it serving the old page until it is restarted. Run from the
+    dashboard itself, the restart is queued (--no-block) so this command can
+    finish first. Returns a line to print, or None when nothing was done.
+    """
+    pid = web_service_main_pid()
+    if pid is None:
+        return None
+    started = process_started_epoch(pid)
+    if started is None or newest_code_mtime(script_repo()) <= started:
+        return None
+    command = ["systemctl", "--user", "restart", WEB_SERVICE]
+    if inside_web_service():
+        command.insert(3, "--no-block")
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"web: FAILED to restart {WEB_SERVICE} ({exc}); restart it to load the new code"
+    if result.returncode != 0:
+        detail = (result.stderr.strip() or result.stdout.strip()).splitlines()[-1:] or [f"rc={result.returncode}"]
+        return f"web: FAILED to restart {WEB_SERVICE} ({detail[0]}); restart it to load the new code"
+    return f"web: restarted {WEB_SERVICE} to load the new code"
+
 
 def update_token_refused(stderr: str) -> bool:
     text = stderr.lower()
