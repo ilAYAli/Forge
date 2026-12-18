@@ -970,6 +970,7 @@ _HTML = r"""<!DOCTYPE html>
         unassigned: 'Configured workers that are not participating in this run.',
         pending: 'Tasks that have not yet been claimed by a worker.',
         fail: 'Tasks that ended in failure and may need to be resumed or inspected.',
+        limits: 'Hosts this run uses below their capacity, and why.',
       }[section] || '';
       const helpAttrs = help ? ` title="${attrEsc(help)}" aria-label="${attrEsc(help)}"` : '';
       return `<div class="section">
@@ -2507,7 +2508,7 @@ _HTML = r"""<!DOCTYPE html>
       if ((r.limits || []).length > 0) {
         sections.push(makeSection(r.run, 'limits',
           `limited: <b>${r.limits.length}</b>`, 'yel',
-          renderLimits(r.limits), true
+          renderLimits(r.limits), false
         ));
       }
 
