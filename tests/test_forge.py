@@ -1590,7 +1590,7 @@ except SystemExit as exc:
         self.assertIn("const actionsMenu = actions.length", web._HTML)
         self.assertIn("function fmtCompletionTime", web._HTML)
         self.assertIn("function fmtRunEta", web._HTML)
-        self.assertIn("second: '2-digit'", web._HTML)
+        self.assertIn("if (remainingS < 86400) return `tomorrow ${hm}`;", web._HTML)
         self.assertIn('class="run-completion"', web._HTML)
         self.assertIn("estimated completion", web._HTML)
         self.assertIn("const etaCompletion = isCurrent && etaSeconds != null", web._HTML)
