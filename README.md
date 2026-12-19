@@ -275,7 +275,7 @@ checkpoint under `runs/TRAINING/checkpoints` (remove a newer partial one
 first). A rank that fails is not retried alone: the others would wait for it
 and then stop, so the run stops; `forge resume` restarts every rank from the
 newest checkpoint. Do not pause one of the hosts (`forge worker set HOST:0`)
-during the training: the other ranks wait `--timeout-seconds` (default 1800)
+during the training: the other ranks wait `--sync-timeout-seconds` (default 1800)
 and then fail. Progress shows the group's superbatch and, from the
 coordinator, the group's kpos/s.
 

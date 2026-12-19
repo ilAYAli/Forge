@@ -5,8 +5,8 @@
   "description": "Run distributed candidate vs reference replay comparison over logged games",
   "resources": {
     "timing": "fixed",
-    "threads": "{threads}*{jobs}",
-    "memory_mb": "3*({hash}+64)*{jobs}+128"
+    "threads": "{threads}*{replay_jobs}",
+    "memory_mb": "3*({hash}+64)*{replay_jobs}+128"
   },
   "run_name": "replay-{candidate_net_stem}-vs-{reference_net_stem}-{games}-{timestamp}",
   "work_dir": "~",
@@ -81,10 +81,10 @@
       "default": 128,
       "help": "Hash size in MiB for candidate and reference engines"
     },
-    "jobs": {
+    "replay_jobs": {
       "type": "int",
       "default": 1,
-      "help": "Log files replayed in parallel within one shard (replay --jobs)"
+      "help": "Log files replayed in parallel within one shard (the replay tool's --jobs)"
     },
     "games": {
       "type": "int",
@@ -189,7 +189,7 @@
     "outputs": [
       "{output_dir}/{task_name}.jsonl"
     ],
-    "command": "_s=$(( {shard_start} + 1 )); _e=$(( {shard_start} + {shard} )); _files=$(find ~/.cache/forge/inputs/replay-logs/{logs_cache_key} -maxdepth 1 -name '*.log' | LC_ALL=C sort | sed -n \"$_s,$_e\"p); if [ -z \"$_files\" ]; then echo 'no log files in this shard'; exit 0; fi; {replay_shell} --candidate {candidate_shell} --candidate-uci nnue_file={candidate_net_shell} --candidate-uci Hash={hash} --reference {reference_shell} --reference-uci nnue_file={reference_net_shell} --reference-uci Hash={hash} --oracle {oracle_shell} --oracle-nodes {oracle_nodes} --fixed-nodes {fixed_nodes} --threads {threads} --count {games} --jobs {jobs} --jsonl --include-history-sensitive $_files > \"{output_dir}/{task_name}.jsonl\"",
+    "command": "_s=$(( {shard_start} + 1 )); _e=$(( {shard_start} + {shard} )); _files=$(find ~/.cache/forge/inputs/replay-logs/{logs_cache_key} -maxdepth 1 -name '*.log' | LC_ALL=C sort | sed -n \"$_s,$_e\"p); if [ -z \"$_files\" ]; then echo 'no log files in this shard'; exit 0; fi; {replay_shell} --candidate {candidate_shell} --candidate-uci nnue_file={candidate_net_shell} --candidate-uci Hash={hash} --reference {reference_shell} --reference-uci nnue_file={reference_net_shell} --reference-uci Hash={hash} --oracle {oracle_shell} --oracle-nodes {oracle_nodes} --fixed-nodes {fixed_nodes} --threads {threads} --count {games} --jobs {replay_jobs} --jsonl --include-history-sensitive $_files > \"{output_dir}/{task_name}.jsonl\"",
     "progress": {
       "unit": "positions",
       "log_regex": "\\[\\s*(?P<done>\\d+)/(?P<total>\\d+)\\]\\s*avg_diff_cp:\\s*(?P<diff_cp>[+-]?\\d+\\.?\\d*)\\s*n=(?P<n>\\d+)",
