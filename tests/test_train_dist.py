@@ -141,8 +141,8 @@ class CommandTests(unittest.TestCase):
             trainer.write_text(FAKE_TRAINER)
             trainer.chmod(0o755)
             bin_dir.mkdir()
-            (bin_dir / "forge").symlink_to(ROOT / "forge.py")
-            env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+            # As on a worker: no forge on PATH; the worker's own copy is FORGE_RUNNER.
+            env = {**os.environ, "FORGE_RUNNER": str(ROOT / "forge.py")}
             for index, task in enumerate(manifest["tasks"]):
                 output = Path(tmp, f"rank{index}.checkpoint")
                 (repo / "runs/enyo-t/exported").unlink(missing_ok=True)
@@ -156,6 +156,28 @@ class CommandTests(unittest.TestCase):
                 self.assertIn(f"ENYO_BULLET_DISTRIBUTED_SHARD={index}\n", variables)
                 self.assertIn("ENYO_BULLET_DISTRIBUTED_ROLE=" + ("coordinator" if index == 0 else "worker"), variables)
                 self.assertEqual(index == 0, (repo / "runs/enyo-t/exported").exists())
+
+
+    def test_without_the_filter_the_training_still_runs(self) -> None:
+        manifest, _payload = expand(["--training", "enyo-t"])
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp, "nnue")
+            (repo / "runs/enyo-t").mkdir(parents=True)
+            (repo / "runs/enyo-t/build.json").write_text(json.dumps({"superbatches": 2, "batch_size": 131072}))
+            (repo / "runs/enyo-t/architecture.json").write_text("{}")
+            trainer = repo / "tools/bullet/train"
+            trainer.parent.mkdir(parents=True)
+            trainer.write_text(FAKE_TRAINER)
+            trainer.chmod(0o755)
+            env = {key: value for key, value in os.environ.items() if key != "FORGE_RUNNER"}
+            env["PATH"] = "/usr/bin:/bin"  # no forge anywhere
+            output = Path(tmp, "rank0.checkpoint")
+            command = manifest["tasks"][0]["command"].replace("{output}", str(output))
+            result = subprocess.run(["bash", "-c", command], cwd=repo, env=env, capture_output=True, text=True)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn("progress filter not found", result.stderr)
+            self.assertIn("distributed sync: run=enyo-t superbatch=2", result.stdout)
+            self.assertEqual("runs/enyo-t/checkpoints/native-2", output.read_text().strip())
 
 
 if __name__ == "__main__":
