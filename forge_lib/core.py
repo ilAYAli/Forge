@@ -218,7 +218,7 @@ def clean_manifest_text(value: str | None, *, label: str) -> str | None:
     if any(char in text for char in "\r\n\t"):
         raise SystemExit(f"{label} must be single-line text")
     if label == "--comment" and len(text) > COMMENT_MAX:
-        raise SystemExit(f"--comment is {len(text)} characters; keep it to {COMMENT_MAX}")
+        raise SystemExit(f"--comment is {len(text)} characters; the maximum is {COMMENT_MAX}")
     return text
 
 def manifest_metadata(manifest: dict[str, Any]) -> dict[str, str]:

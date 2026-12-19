@@ -31,7 +31,7 @@ class DescriptionTests(unittest.TestCase):
 
     def test_a_comment_longer_than_120_characters_is_refused(self) -> None:
         self.assertEqual("x" * 120, core.clean_manifest_text("x" * 120, label="--comment"))
-        with self.assertRaisesRegex(SystemExit, "121 characters; keep it to 120"):
+        with self.assertRaisesRegex(SystemExit, "121 characters; the maximum is 120"):
             core.clean_manifest_text("x" * 121, label="--comment")
         # Only the user's --comment: an SPRT's generated header in front of it does not count.
         self.assertEqual(200, len(core.clean_manifest_text("y" * 200, label="comment") or ""))
