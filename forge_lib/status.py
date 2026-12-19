@@ -2183,11 +2183,16 @@ def run_status_payload(summary: dict[str, Any]) -> dict[str, Any]:
 def run_title(summary: dict[str, Any]) -> str:
     return f"run={str(summary['run'])}"
 
+# A run's description is one line; longer ones are cut where they are shown.
+DESCRIPTION_MAX = 120
+
 def run_description_field(summary: dict[str, Any]) -> str:
     metadata = summary.get("metadata")
     if not isinstance(metadata, dict):
         return ""
-    description = str(metadata.get("description") or "").strip()
+    description = " ".join(str(metadata.get("description") or "").split())
+    if len(description) > DESCRIPTION_MAX:
+        description = description[:DESCRIPTION_MAX - 1].rstrip() + "\u2026"
     if description:
         return f"desc={description}"
     return ""
