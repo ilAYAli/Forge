@@ -1,4 +1,4 @@
-"""Run descriptions stay one short line: at most 120 characters."""
+"""Run descriptions and comments stay one short line: at most 120 characters."""
 from __future__ import annotations
 
 import json
@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from forge_lib import status  # noqa: E402
+from forge_lib import core, status  # noqa: E402
 
 TEMPLATES = Path(__file__).resolve().parents[1] / "templates"
 
@@ -28,6 +28,13 @@ class DescriptionTests(unittest.TestCase):
         self.assertEqual(len("desc=") + status.DESCRIPTION_MAX, len(field))
         self.assertTrue(field.endswith("…"))
         self.assertEqual("desc=short", status.run_description_field({"metadata": {"description": "short"}}))
+
+    def test_a_comment_longer_than_120_characters_is_refused(self) -> None:
+        self.assertEqual("x" * 120, core.clean_manifest_text("x" * 120, label="--comment"))
+        with self.assertRaisesRegex(SystemExit, "121 characters; keep it to 120"):
+            core.clean_manifest_text("x" * 121, label="--comment")
+        # Only the user's --comment: an SPRT's generated header in front of it does not count.
+        self.assertEqual(200, len(core.clean_manifest_text("y" * 200, label="comment") or ""))
 
 
 if __name__ == "__main__":

@@ -2184,6 +2184,7 @@ def run_title(summary: dict[str, Any]) -> str:
     return f"run={str(summary['run'])}"
 
 # A run's description is one line; longer ones are cut where they are shown.
+# (--comment is refused above COMMENT_MAX instead: the user can rephrase it.)
 DESCRIPTION_MAX = 120
 
 def run_description_field(summary: dict[str, Any]) -> str:

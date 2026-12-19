@@ -205,6 +205,10 @@ def validate_run_name(name: str) -> str:
         )
     return run_name
 
+# A run's --comment is one short line, like its description.
+COMMENT_MAX = 120
+
+
 def clean_manifest_text(value: str | None, *, label: str) -> str | None:
     if value is None:
         return None
@@ -213,6 +217,8 @@ def clean_manifest_text(value: str | None, *, label: str) -> str | None:
         return None
     if any(char in text for char in "\r\n\t"):
         raise SystemExit(f"{label} must be single-line text")
+    if label == "--comment" and len(text) > COMMENT_MAX:
+        raise SystemExit(f"--comment is {len(text)} characters; keep it to {COMMENT_MAX}")
     return text
 
 def manifest_metadata(manifest: dict[str, Any]) -> dict[str, str]:
