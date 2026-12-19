@@ -2,7 +2,7 @@
   "schema": "forge.template.v1",
   "name": "train-gpu",
   "kind": "train",
-  "description": "Bullet training of {training} on one GPU host (runs/{training} in {nnue_repo}); a stop, resume or forge move continues from its newest checkpoint",
+  "description": "Bullet training of {training} on one GPU host",
   "resources": {
     "timing": "fixed",
     "threads": "{threads}",

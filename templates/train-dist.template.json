@@ -2,7 +2,7 @@
   "schema": "forge.template.v1",
   "name": "train-dist",
   "kind": "train",
-  "description": "Bullet training of {training} on several GPU hosts at once (local SGD: each host trains its share of every superbatch, then the weights are averaged); stop and resume continue from the newest checkpoint on every host",
+  "description": "Bullet training of {training} on {rank_count} GPU hosts (local SGD)",
   "resources": {
     "timing": "fixed",
     "threads": "{threads}",
