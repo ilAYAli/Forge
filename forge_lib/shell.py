@@ -252,7 +252,9 @@ def remote_sh_job_dir(job_id: str) -> str:
 
 def detached_launch_script(job_id: str, command: str) -> str:
     runner = (
-        'echo $$ >"$d/pid"; '
+        # Written whole: a status check between creating and filling the file
+        # would see an empty pid, fail kill -0 and call the job lost.
+        'echo $$ >"$d/pid.tmp"; mv "$d/pid.tmp" "$d/pid"; '
         f"sh -c {shlex.quote(command)}; "
         'echo $? >"$d/rc.tmp"; mv "$d/rc.tmp" "$d/rc"'
     )
@@ -271,6 +273,9 @@ def detached_status_script(job_id: str) -> str:
         f"d={remote_sh_job_dir(job_id)}; "
         'if [ -f "$d/rc" ]; then state="done $(cat "$d/rc")"; '
         'elif [ -f "$d/pid" ] && kill -0 "$(cat "$d/pid")" 2>/dev/null; then state=running; '
+        'elif [ -f "$d/pid" ] && [ ! -s "$d/pid" ]; then state=starting; '
+        # The job can write rc and exit between the first check and kill -0.
+        'elif [ -f "$d/rc" ]; then state="done $(cat "$d/rc")"; '
         'elif [ -f "$d/pid" ]; then state=lost; '
         'elif [ -d "$d" ]; then state=starting; '
         "else state=missing; fi; "
