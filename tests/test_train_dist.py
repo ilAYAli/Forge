@@ -180,5 +180,30 @@ class CommandTests(unittest.TestCase):
             self.assertEqual("runs/enyo-t/checkpoints/native-2", output.read_text().strip())
 
 
+class TrainDistEtaTests(unittest.TestCase):
+    def test_eta_comes_from_bullet_line_when_the_filter_line_is_last(self) -> None:
+        """pwa-hak showed 23h56m (flat average rate) and pwa-5090 14h30m for the same training."""
+        cfg = json.loads((Path(__file__).resolve().parents[1] / "templates" / "train-dist.template.json").read_text())["task"]["progress"]
+        head = (
+            'forge-train-plan {"superbatches":4000,"batch_size":131072,"batch_size_from":{"superbatch":3500,"batch_size":65536}}\n'
+            "batch_size=131072 batches_per_superbatch=1024 start_superbatch=2531 end_superbatch=3500 lr_superbatches=4000 weight_decay=0\n"
+        )
+        tail = (
+            "superbatch 3366/3500 | 971k pos/s | started: 19/12 02:04 | ETA: 14:39 (in 5h04m)\n"
+            "distributed sync: run=enyo-32.0.3 superbatch=3366\n"
+            "superbatch 3366/4000 | 1036k pos/s\n"
+        )
+        data = status.parse_task_progress_text(tail, cfg, eta_epoch=0.0)
+        self.assertEqual((3366, 3500, 5 * 3600 + 4 * 60), (data["done"], data["total"], data["eta_s"]))
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "train_0000.log"
+            log.write_text(head + tail)
+            result = status.with_training_end(log, data, tail)
+        # 134 superbatches in 5h04m, then 500 at half the batch size.
+        per = (5 * 3600 + 4 * 60) / 134
+        self.assertEqual(4000, result["total"])
+        self.assertAlmostEqual(5 * 3600 + 4 * 60 + 500 * per / 2, result["eta_s"], delta=1.0)
+
+
 if __name__ == "__main__":
     unittest.main()

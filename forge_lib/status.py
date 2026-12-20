@@ -5104,6 +5104,10 @@ def selfplay_pgn_progress_data(
     return normalize_progress_data(data)
 
 
+# Bullet's ETA: "ETA: 05:26 · in 7h30m" or "ETA: 05:26 (in 7h30m)".
+TRAINER_ETA_RE = re.compile(r"\bETA:\s+[^(·]*?(?:·\s+in|\(in)\s+([0-9dhms]+)")
+
+
 def parse_task_progress_text(text: str, config: Any, *, eta_epoch: float) -> dict[str, Any] | None:
     # Bullet colourises its live progress lines.  Remove terminal escapes
     # before applying a template regex so live progress (including ETA) is
@@ -5136,7 +5140,20 @@ def parse_task_progress_text(text: str, config: Any, *, eta_epoch: float) -> dic
         # continuing after its last checkpoint) starts far from 0.
         start = next((value for _line, match in matched_lines
                       if (value := parse_int(match.groupdict().get("done"))) is not None), None)
-        for line, match in reversed(matched_lines):
+        ordered = list(reversed(matched_lines))
+        # A training logs two lines per superbatch: Bullet's, with its ETA to
+        # the segment's end, and the progress filter's, without one.  Which
+        # comes last is chance; the one with the ETA is used, or the ETA falls
+        # back to the average rate and misses the batch-size schedule.
+        latest = next((parse_int(m.groupdict().get("done")) for _l, m in ordered
+                       if parse_int(m.groupdict().get("done")) is not None), None)
+        if latest is not None:
+            for index, (line, match) in enumerate(ordered[:12]):
+                done = parse_int(match.groupdict().get("done"))
+                if done is not None and done >= latest - 1 and TRAINER_ETA_RE.search(line):
+                    ordered.insert(0, ordered.pop(index))
+                    break
+        for line, match in ordered:
             done = parse_int(match.groupdict().get("done"))
             if done is None:
                 continue
@@ -5167,7 +5184,7 @@ def parse_task_progress_text(text: str, config: Any, *, eta_epoch: float) -> dic
             # is positions/s, not this template's progress unit (superbatches),
             # so use the trainer ETA rather than deriving one from that rate.
             # "ETA: 05:26 · in 7h30m" or "ETA: 05:26 (in 7h30m)".
-            trainer_eta = re.search(r"\bETA:\s+[^(·]*?(?:·\s+in|\(in)\s+([0-9dhms]+)", line)
+            trainer_eta = TRAINER_ETA_RE.search(line)
             if trainer_eta is not None:
                 eta_s = parse_compact_duration(trainer_eta.group(1))
                 if eta_s is not None:
