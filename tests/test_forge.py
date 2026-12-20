@@ -884,11 +884,16 @@ class ForgeTests(unittest.TestCase):
     @contextlib.contextmanager
     def patch_runs_dir(self, path: Path):
         with (
+            # Modules that imported runs_dir by name keep the original, which
+            # reads this override instead of asking git for the real checkout.
+            mock.patch.dict(os.environ, {"FORGE_RUNS_DIR": str(path)}),
             mock.patch("forge_lib.core.runs_dir", return_value=path),
             mock.patch("forge_lib.status.runs_dir", return_value=path),
             mock.patch("forge_lib.workers.runs_dir", return_value=path),
             mock.patch("forge_lib.web.runs_dir", return_value=path),
             mock.patch("forge_lib.shell.runs_dir", return_value=path),
+            # forge status lists speed runs too: without this it reads the real runs.
+            mock.patch("forge_lib.speed.runs_dir", return_value=path),
         ):
             yield
 
