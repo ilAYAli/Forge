@@ -578,7 +578,9 @@ _HTML = r"""<!DOCTYPE html>
     function orderDashboardRuns(runs) {
       const groups = [[], [], []];
       for (const run of (runs || [])) groups[runDashboardGroup(run)].push(run);
-      const newestFirst = (a, b) => runSortEpoch(b) - runSortEpoch(a)
+      // Finished runs: the one that finished last on top, like the history.
+      const finishedEpoch = r => parseTimestampEpoch(r?.completed_at) ?? runSortEpoch(r);
+      const newestFirst = (a, b) => finishedEpoch(b) - finishedEpoch(a)
         || String(b?.run || '').localeCompare(String(a?.run || ''));
       const now = Date.now() / 1000;
       groups[0] = groups[0]
@@ -590,15 +592,19 @@ _HTML = r"""<!DOCTYPE html>
       return [groups[1], groups[0], groups[2]].flat();
     }
 
+    // A finished run shows when it finished; a live one when it started.
     function runTiming(r, mobile = mobileLayout(), now = Date.now() / 1000) {
       const start = runSortEpoch(r);
-      if (!start) return {start:'—', elapsed:'—'};
+      if (!start) return {when:'—', elapsed:'—', title:''};
       const end = parseTimestampEpoch(r?.completed_at);
-      const d = new Date(start * 1000);
       const pad = n => String(n).padStart(2, '0');
-      const clock = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-      const started = mobile ? clock : `${pad(d.getDate())} ${'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ')[d.getMonth()]} ${clock}`;
-      return {start:started, elapsed:fmtAge(Math.max(0, (end ?? now) - start))};
+      const fmt = (epoch, short) => {
+        const d = new Date(epoch * 1000);
+        const clock = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+        return short ? clock : `${pad(d.getDate())} ${'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ')[d.getMonth()]} ${clock}`;
+      };
+      const title = end !== null ? `completed ${fmt(end, false)}, started ${fmt(start, false)}` : `started ${fmt(start, false)}`;
+      return {when:fmt(end ?? start, mobile), elapsed:fmtAge(Math.max(0, (end ?? now) - start)), title};
     }
 
     let soundEnabled = localStorage.getItem('forge.sound') === '1';
@@ -2461,7 +2467,7 @@ _HTML = r"""<!DOCTYPE html>
         <div class="run-hdr-top">
           <span class="arrow${bodyOpen?' open':''}" onclick="event.stopPropagation();toggleId('${rId}')">&#9654;</span>
           <span class="run-name">${esc(r.run)}</span>
-          <span class="run-timing"><span class="run-start" title="started">${esc(timing.start)}</span>
+          <span class="run-timing"><span class="run-start" title="${attrEsc(timing.title)}">${esc(timing.when)}</span>
           <span class="run-time-separator">·</span><span class="run-elapsed" title="elapsed">${esc(timing.elapsed)}</span>
           ${etaCompletion ? `<span class="run-time-separator">·</span><span class="run-completion" title="estimated completion" data-etas="${etaSeconds}">${esc(etaCompletion)}</span>` : ''}</span>
           <span class="run-spacer"></span>
@@ -3884,6 +3890,11 @@ def _api_history(query: str) -> bytes:
     ]
 
     def sort_key(run: dict[str, Any]) -> tuple[float, str]:
+        # The run that finished last is on top, however long it ran: a long
+        # training started days ago must not sink below the runs started after it.
+        completed = parse_timestamp_epoch(run.get("completed_at"))
+        if completed is not None:
+            return (completed, str(run.get("run") or ""))
         created = parse_timestamp_epoch(run.get("created_at"))
         if created is None:
             matches = list(re.finditer(r"(\d{8})-(\d{6})", str(run.get("run") or "")))
@@ -3892,9 +3903,7 @@ def _api_history(query: str) -> bytes:
                     created = datetime.datetime.strptime("".join(matches[-1].groups()), "%Y%m%d%H%M%S").timestamp()
                 except ValueError:
                     pass
-        if created is None:
-            created = parse_timestamp_epoch(run.get("completed_at")) or 0.0
-        return (created, str(run.get("run") or ""))
+        return (created or 0.0, str(run.get("run") or ""))
 
     runs.sort(key=sort_key, reverse=True)
     total = len(runs)

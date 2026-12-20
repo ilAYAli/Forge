@@ -724,6 +724,31 @@ class ForgeTests(unittest.TestCase):
 
         self.assertEqual([names[1], names[2], names[0]], [run["run"] for run in payload["runs"]])
 
+    def test_web_history_puts_the_run_that_finished_last_on_top(self) -> None:
+        import forge_lib.web as web
+
+        lingering = {
+            "train-enyo-32.0.2-20261217-222834": {
+                "run": "train-enyo-32.0.2-20261217-222834", "state": "done", "tasks": 1, "done": 1,
+                "completed_at": "2026-12-20T08:43:52+0100", "display": {"fields": []},
+            },
+            "sprt-a-20261219-104144": {
+                "run": "sprt-a-20261219-104144", "state": "done", "tasks": 1, "done": 1,
+                "completed_at": "2026-12-19T11:38:13+0100", "display": {"fields": []},
+            },
+            "sprt-b-20261218-124912": {
+                "run": "sprt-b-20261218-124912", "state": "done", "tasks": 1, "done": 1,
+                "display": {"fields": []},
+            },
+        }
+        with mock.patch("forge_lib.web._history_web_state", return_value={"lingering_runs": lingering}):
+            payload = json.loads(web._api_history("page=0&limit=10"))
+
+        self.assertEqual(
+            ["train-enyo-32.0.2-20261217-222834", "sprt-a-20261219-104144", "sprt-b-20261218-124912"],
+            [run["run"] for run in payload["runs"]],
+        )
+
     def test_label_search_command_expands_to_label_search_template(self) -> None:
         self.assertEqual(
             ["run", "label-search", "--depth", "12"],
@@ -1889,9 +1914,9 @@ console.log(JSON.stringify(orderDashboardRuns([
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(
             [
-                '{"start":"02 Jul 21:16","elapsed":"3h26m"}',
-                '{"start":"21:16","elapsed":"3h26m"}',
-                '{"start":"29 Jul 21:55","elapsed":"4m"}',
+                '{"when":"03 Jul 00:42","elapsed":"3h26m","title":"completed 03 Jul 00:42, started 02 Jul 21:16"}',
+                '{"when":"21:16","elapsed":"3h26m","title":"started 02 Jul 21:16"}',
+                '{"when":"29 Jul 21:55","elapsed":"4m","title":"started 29 Jul 21:55"}',
                 '["queued-20","live-24","live-23","done-27","stopped-25","done-21"]',
             ],
             result.stdout.splitlines(),
@@ -1950,7 +1975,7 @@ console.log(JSON.stringify(orderDashboardRuns([
         self.assertIn("text.replace(/([+-]\\d{2})(\\d{2})$/, '$1:$2')", web._HTML)
         self.assertNotIn("compareRunsByCreated", web._HTML)
         self.assertIn('<span class="run-name">${esc(r.run)}</span>', web._HTML)
-        self.assertIn('<span class="run-start" title="started">${esc(timing.start)}</span>', web._HTML)
+        self.assertIn('<span class="run-start" title="${attrEsc(timing.title)}">${esc(timing.when)}</span>', web._HTML)
         self.assertIn('<span class="run-time-separator">·</span>', web._HTML)
         self.assertIn('<span class="run-elapsed" title="elapsed">${esc(timing.elapsed)}</span>', web._HTML)
         self.assertIn('<span class="run-spacer"></span>', web._HTML)
