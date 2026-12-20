@@ -6289,7 +6289,22 @@ def _cmd_wait(args: argparse.Namespace) -> int:
             print(line, flush=True)
             last_line = line
 
-        if counts["fail"] and args.fail_on_fail and manifest.get("kind") != "label":
+        # A failed attempt with attempts left is retried by the workers: only
+        # a task that used its last attempt fails the run.
+        if (
+            counts["fail"]
+            and args.fail_on_fail
+            and manifest.get("kind") != "label"
+            and (
+                final_failed_task_ids(manifest)
+                # Nothing else left and no worker to retry it: it stays failed.
+                or (
+                    counts["pending"] == 0
+                    and counts["running"] + counts["claimed"] + counts["stale"] == 0
+                    and not live_worker_processes(manifest, pending=counts["fail"])
+                )
+            )
+        ):
             request_stop_for_run(manifest_path, manifest, lease_seconds=args.lease_seconds)
             return finish("run_fail", "failed", 1, manifest)
         decision = sprt_aggregate_decision(summary)

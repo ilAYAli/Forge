@@ -404,6 +404,24 @@ def task_attempt_from_payload(payload: dict[str, Any] | None) -> int:
         return 1
     return max(1, attempt)
 
+def task_failure_final(payload: dict[str, Any] | None) -> bool:
+    """A failure that no worker will retry: its last allowed attempt failed.
+    One recorded without max_attempts allowed no retry."""
+    if not isinstance(payload, dict):
+        return True
+    try:
+        max_attempts = int(payload.get("max_attempts") or 0)
+    except (TypeError, ValueError):
+        max_attempts = 0
+    return max_attempts <= 1 or task_attempt_from_payload(payload) >= max_attempts
+
+def final_failed_task_ids(manifest: dict[str, Any]) -> set[str]:
+    return {
+        task_id
+        for task_id in task_state_marker_ids(manifest)["fail"]
+        if task_failure_final(read_state_json(state_dir(manifest) / f"{task_id}.fail.json"))
+    }
+
 def task_claim_state(manifest: dict[str, Any], task: dict[str, Any], *, lease_seconds: int) -> str | None:
     claim = task_claim_dir(manifest, task)
     if not claim.exists():

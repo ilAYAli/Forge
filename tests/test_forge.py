@@ -11779,6 +11779,66 @@ console.log(JSON.stringify(orderDashboardRuns([
             self.assertEqual("failed", summary["state"])
             self.assertIn("fail=1", summary["status_line"])
 
+    def test_wait_keeps_the_run_when_a_failed_task_has_attempts_left(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = root / "wait-retry" / "manifest.json"
+            forge.write_json(manifest, {
+                "schema": "forge.task.v1",
+                "name": "wait-retry",
+                "work_dir": str(root),
+                "state_dir": str(root / "wait-retry" / "state"),
+                "log_dir": str(root / "wait-retry" / "logs"),
+                "claim_dir": str(root / "wait-retry" / "claims"),
+                "tasks": [
+                    {"id": "task_0", "index": 0, "command": "false", "outputs": []},
+                    {"id": "task_1", "index": 1, "command": "sleep 60", "outputs": []},
+                ],
+            })
+            loaded = forge.load_manifest(manifest)
+            forge.write_json(forge.task_fail_path(loaded, loaded["tasks"][0]), {
+                "rc": 1, "attempt": 1, "max_attempts": 2,
+            })
+            running_task = loaded["tasks"][1]
+            claim_payload = {
+                "task": "task_1",
+                "claim_id": "claim-1",
+                "worker": "worker-b",
+                "claimed_epoch": forge.epoch(),
+                "heartbeat_epoch": forge.epoch(),
+                "lease_seconds": 600,
+            }
+            forge.write_json(forge.task_claim_path(loaded, running_task), claim_payload)
+            forge.write_json(forge.task_heartbeat_path(loaded, running_task), claim_payload)
+            forge.write_json(forge.task_running_path(loaded, running_task), {"task": "task_1", "worker": "worker-b"})
+            events: list[str] = []
+            args = argparse.Namespace(
+                manifest=str(manifest),
+                profile=None,
+                lease_seconds=600,
+                interval_seconds=0.01,
+                timeout_seconds=0.3,
+                fail_on_fail=True,
+                notify_command="notify-me",
+            )
+            with (
+                mock.patch("forge_lib.status.run_notify_command", lambda _c, payload: events.append(payload["event"]) or 0),
+                mock.patch("forge_lib.workers.kill_run_workers", return_value=0),
+            ):
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    forge.cmd_wait(args)
+
+            self.assertNotIn("run_fail", events)
+            self.assertFalse(forge.stop_request_path(loaded).exists())
+
+    def test_a_failure_is_final_only_after_its_last_attempt(self) -> None:
+        final = forge.task_failure_final
+        self.assertFalse(final({"attempt": 1, "max_attempts": 2}))
+        self.assertTrue(final({"attempt": 2, "max_attempts": 2}))
+        self.assertTrue(final({"attempt": 1}))
+        self.assertTrue(final({"rc": 1}))
+        self.assertTrue(final(None))
+
     def test_wait_sends_stopped_notification_after_drain(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
