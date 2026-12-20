@@ -4180,6 +4180,32 @@ def worker_run_paths(run: str | None, *, lease_seconds: int) -> list[tuple[str, 
     run_name = single_active_local_run_name(lease_seconds=lease_seconds)
     return [materialized_run_paths(run_dir_for_name(run_name), label=run_name)]
 
+def cloud_run_paths(run: str | None, *, lease_seconds: int) -> list[tuple[str, Path, Path]]:
+    """The run cloud workers join: the one named, else the only active run
+    that can use them.  A GPU training cannot (it trains on its own GPU
+    hosts), so it does not make "aws:max" ambiguous beside an SPRT."""
+    if run:
+        return worker_run_paths(run, lease_seconds=lease_seconds)
+    from .capacity import task_needs_gpu
+
+    names = active_local_run_names(lease_seconds=lease_seconds)
+    if not names:
+        raise SystemExit("no active Forge run found")
+    usable = []
+    for name in names:
+        paths = materialized_run_paths(run_dir_for_name(name), label=name)
+        try:
+            needs_gpu = task_needs_gpu(manifest_task_resources(load_manifest(paths[1])))
+        except SystemExit:
+            needs_gpu = False
+        if not needs_gpu:
+            usable.append(paths)
+    if len(usable) == 1:
+        return usable
+    choices = ", ".join(sorted(paths[0] for paths in usable) or sorted(names))
+    raise SystemExit(f"multiple active Forge runs can use cloud workers; specify one: {choices}"
+                     if usable else f"no active Forge run can use cloud workers (GPU runs only): {choices}")
+
 def run_active_task_count(manifest: dict[str, Any], *, lease_seconds: int) -> int:
     summary = status_summary(manifest, lease_seconds=lease_seconds)
     try:
@@ -4516,7 +4542,7 @@ def cmd_worker_set(args: argparse.Namespace) -> int:
 
         pool_name, cores = cloud_request
         lifetime = parse_duration(args.duration) if getattr(args, "duration", None) else None
-        for run_name, _manifest_path, _workers_path in worker_run_paths(args.run, lease_seconds=args.lease_seconds):
+        for run_name, _manifest_path, _workers_path in cloud_run_paths(args.run, lease_seconds=args.lease_seconds):
             spawn_scale(pool_name, cores, run_name, lifetime)
             print(f"worker set: {run_name} {pool_name}:{'max' if cores is None else cores} "
                   + (f"for {args.duration} " if lifetime is not None else "")

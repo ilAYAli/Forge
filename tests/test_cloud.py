@@ -695,8 +695,6 @@ class TailnetTests(unittest.TestCase):
         self.assertEqual(cloud.problem_texts(self.run_dir), [])
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class SshCapacityTests(unittest.TestCase):
@@ -725,3 +723,33 @@ class SshCapacityTests(unittest.TestCase):
 
     def test_unreadable_config_does_not_block(self) -> None:
         cloud.check_ssh_capacity(192, Path("/nonexistent/sshd_config"))
+
+
+class CloudRunChoiceTests(unittest.TestCase):
+    """forge worker set aws:max without a run: a GPU training beside an SPRT is no choice."""
+
+    def choose(self, resources: dict[str, dict]) -> list[str]:
+        with (
+            mock.patch.object(workers, "active_local_run_names", return_value=list(resources)),
+            mock.patch.object(workers, "materialized_run_paths",
+                              side_effect=lambda run_dir, label: (label, Path(label), Path(label))),
+            mock.patch.object(workers, "run_dir_for_name", side_effect=lambda name: Path(name)),
+            mock.patch.object(workers, "load_manifest", side_effect=lambda path: {"run": str(path)}),
+            mock.patch.object(workers, "manifest_task_resources",
+                              side_effect=lambda manifest: resources[manifest["run"]]),
+        ):
+            return [name for name, _m, _w in workers.cloud_run_paths(None, lease_seconds=600)]
+
+    def test_the_sprt_is_chosen_beside_a_gpu_training(self) -> None:
+        self.assertEqual(["sprt-a"], self.choose({"train-b": {"gpu": 1, "threads": 24}, "sprt-a": {"threads": 1}}))
+
+    def test_two_cpu_runs_still_need_a_name(self) -> None:
+        with self.assertRaisesRegex(SystemExit, "specify one: sprt-a, sprt-b"):
+            self.choose({"sprt-a": {"threads": 1}, "sprt-b": {"threads": 1}, "train-c": {"gpu": 1}})
+
+    def test_only_gpu_runs_is_said(self) -> None:
+        with self.assertRaisesRegex(SystemExit, "no active Forge run can use cloud workers"):
+            self.choose({"train-c": {"gpu": 1}})
+
+if __name__ == "__main__":
+    unittest.main()
