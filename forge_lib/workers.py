@@ -1871,6 +1871,7 @@ def start_wait_monitor(
                 return pid
         except (OSError, SystemExit, TypeError, ValueError):
             pass
+    remember_notify_target(run_dir)
     command = [
         sys.executable,
         str(script_path()),
@@ -3456,6 +3457,16 @@ def notify_target() -> str | None:
     return f"{socket.gethostname().split('.')[0]}:{shown[1]}"
 
 
+def remember_notify_target(run_dir: Path) -> None:
+    """Save where the run's completion line goes, with the run: a monitor
+    restarted later (forge resume, a reboot, by hand) runs without the
+    starter's environment, and would otherwise notify no one."""
+    path = run_dir / NOTIFY_TARGET_FILE
+    target = notify_target()
+    if target and not path.exists():
+        path.write_text(target + "\n", encoding="utf-8")
+
+
 def forwarded_env() -> str:
     """Variables a coordinator command keeps from the launcher."""
     pairs = {"HOOK_EVENTS": os.environ.get("HOOK_EVENTS"), "FORGE_NOTIFY_TARGET": notify_target()}
@@ -3960,7 +3971,10 @@ def run_local_job(args: argparse.Namespace) -> int:
         # A foreground --wait remains attached for output/verification, while
         # this safety monitor survives terminal or launcher death.
         start_wait_monitor=True,
-        wait_monitor_notify_command="" if should_wait else (args.notify_command or default_notify_command()),
+        # The monitor notifies too: if the --wait launcher dies (its terminal,
+        # an agent's command session), it is the only waiter left.
+        # first_to_notify() keeps the two from both sending it.
+        wait_monitor_notify_command=args.notify_command or default_notify_command(),
         defer_completion_notify=should_wait,
         no_color=args.no_color,
         verbose=args.verbose,

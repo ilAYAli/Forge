@@ -6457,6 +6457,22 @@ def cmd_wait(args: argparse.Namespace) -> int:
             )
         raise
 
+# runs/RUN/notify-target: host:session:window.pane (or "none") that gets the
+# run's completion line, saved when the run starts; edit it to redirect.
+NOTIFY_TARGET_FILE = "notify-target"
+
+
+def saved_notify_target(payload: dict[str, Any]) -> str | None:
+    run_dir = payload.get("run_dir")
+    if not run_dir:
+        return None
+    try:
+        target = (Path(str(run_dir)) / NOTIFY_TARGET_FILE).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return target or None
+
+
 def run_notify_command(command_text: str | None, payload: dict[str, Any], *, wait: bool = True) -> int:
     if not command_text:
         return 0
@@ -6473,6 +6489,9 @@ def run_notify_command(command_text: str | None, payload: dict[str, Any], *, wai
     data = json.dumps(payload, sort_keys=True)
     env = os.environ.copy()
     env["FORGE_EVENT_JSON"] = data
+    saved_target = saved_notify_target(payload)
+    if saved_target and not env.get("FORGE_NOTIFY_TARGET"):
+        env["FORGE_NOTIFY_TARGET"] = saved_target
     if not wait:
         try:
             proc = subprocess.Popen(
@@ -6485,6 +6504,8 @@ def run_notify_command(command_text: str | None, payload: dict[str, Any], *, wai
             )
         except OSError:
             env_small = os.environ.copy()
+            if saved_target and not env_small.get("FORGE_NOTIFY_TARGET"):
+                env_small["FORGE_NOTIFY_TARGET"] = saved_target
             proc = subprocess.Popen(
                 command,
                 stdin=subprocess.PIPE,
