@@ -225,6 +225,24 @@ class TrainDistEtaTests(unittest.TestCase):
             status.trainer_eta_seconds("superbatch 1/3500 | ETA: 02/01 08:00", now),
         )
 
+    def test_a_training_runs_eta_is_its_trainers_not_the_average_since_start(self) -> None:
+        """enyo-32.1.1's run line said 5d15h (average rate since a slow restart)
+        while its only task, by the trainer, said 5d01h."""
+        summary = {
+            "run": "train-enyo-32.1.1-20261221-020244",
+            "tasks": 1,
+            "counts": {"claimed": 0, "done": 0, "fail": 0, "pending": 0, "running": 1, "stale": 0},
+            "metadata": {"kind": "train"},
+            "active": [{
+                "state": "running",
+                "progress_data": {
+                    "kind": "metadata", "unit": "superbatches", "done": 50, "total": 4000,
+                    "start": 21, "rate": 0.008092401919149825, "eta_s": 438257.0,
+                },
+            }],
+        }
+        self.assertEqual("progress=superbatches=50/4000, eta=5d01h", status.summary_progress(summary))
+
 
 if __name__ == "__main__":
     unittest.main()

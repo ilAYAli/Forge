@@ -1518,7 +1518,10 @@ def summary_progress(summary: dict[str, Any]) -> str:
                 if active_unknown_when_elapsed and active_eta <= 0:
                     aggregate_eta = 0.0
                     unknown_when_elapsed = True
-                elif not waiting_count and active_eta > aggregate_eta:
+                elif not waiting_count and (active_eta > aggregate_eta or len(active_etas) >= running_count):
+                    # Nothing waits: the run ends when its slowest task does.
+                    # With every running task's own ETA known (a trainer's),
+                    # that beats a rate averaged since the start.
                     aggregate_eta = active_eta
                     unknown_when_elapsed = active_unknown_when_elapsed
             etas.append(eta_field(aggregate_eta, unknown_when_elapsed=unknown_when_elapsed))
@@ -1663,7 +1666,12 @@ def summary_progress(summary: dict[str, Any]) -> str:
             parts.append(text)
         elif bucket["all_total"] and active_total > 0:
             text = f"{unit}={compact_count(active_done)}/{compact_count(active_total)}"
-            if (
+            if waiting_count == 0 and bucket["etas"] and len(bucket["etas"]) >= running_count:
+                # Every running task knows its own ETA (a trainer's): the
+                # slowest one is the run's.
+                seconds, overdue = max(bucket["etas"], key=lambda item: item[0])
+                etas.append(eta_field(seconds, unknown_when_elapsed=overdue))
+            elif (
                 bucket["all_rate"] and bucket["count"] == running_count
                 and waiting_count == 0
             ):
