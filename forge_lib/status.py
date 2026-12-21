@@ -957,9 +957,10 @@ def run_attention_sort_key(summary: dict[str, Any]) -> tuple[Any, ...]:
 
 
 def run_start_sort_key(summary: dict[str, Any]) -> tuple[int, float, float, str]:
-    """Active runs first, the one that finishes first on top (runs without an
-    ETA after them, the one started last first); then queued runs in queue
-    order; then the rest, newest first."""
+    """Active runs first: those without an ETA yet (just started, mostly short;
+    the one started last first), then the one that finishes first, so a
+    days-long training is never above a run of minutes; then queued runs in
+    queue order; then the rest, newest first."""
     if run_queue_requested(summary):
         queued_epoch, name = run_queued_sort_key(summary)
         return (1, queued_epoch, 0.0, name)
@@ -968,7 +969,7 @@ def run_start_sort_key(summary: dict[str, Any]) -> tuple[int, float, float, str]
     newest_first = -(run_start_epoch(summary) or 0.0)
     if run_active_count(summary) > 0 or run_launching(summary):
         eta = run_eta_seconds(summary)
-        return (0, eta if eta is not None else math.inf, newest_first, name)
+        return (0, eta if eta is not None else -math.inf, newest_first, name)
     return (2, newest_first, 0.0, name)
 
 
@@ -1708,17 +1709,20 @@ def summary_progress(summary: dict[str, Any]) -> str:
         parts.append(f"{output_unit}={compact_count(value)}")
     parts.extend(sprt_aggregate_fields(summary))
     parts.extend(rates)
-    if summary_kind(summary) == "label" and not any(is_eta_field(eta) for eta in etas):
-        estimate = unbounded_label_eta_seconds(summary)
+    # A labeling run, or a run whose tasks report no progress of their own
+    # (a batch of short game tasks): its ETA is from the done tasks' rate.
+    # Without one it would sort below a days-long training on the dashboard.
+    if (summary_kind(summary) == "label" or not emitted_units) and not any(is_eta_field(eta) for eta in etas):
+        estimate = unbounded_label_eta_seconds(summary, any_kind=True)
         if estimate is not None:
             etas.append(eta_field(estimate, estimated=True))
     parts.extend(etas)
     return f"progress={', '.join(parts)}" if parts else ""
 
 
-def unbounded_label_eta_seconds(summary: dict[str, Any]) -> float | None:
+def unbounded_label_eta_seconds(summary: dict[str, Any], *, any_kind: bool = False) -> float | None:
     """Estimate completion time from observed completed-shard throughput."""
-    if summary_kind(summary) != "label":
+    if summary_kind(summary) != "label" and not any_kind:
         return None
     counts = summary.get("counts")
     total_tasks = summary.get("tasks")

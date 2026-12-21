@@ -109,8 +109,8 @@ class ActiveRunOrderTests(unittest.TestCase):
             item["active"] = []
         with mock.patch.object(status, "summary_progress_fields", side_effect=lambda item: etas.get(item["run"], [])):
             ordered = [item["run"] for item in sorted(summaries, key=status.run_start_sort_key)]
-        # Without an ETA a run follows those with one.
-        self.assertEqual(["sprt-short", "train-long", "sprt-new", "queued", "finished"], ordered)
+        # A run without an ETA yet (just started) is above those with one.
+        self.assertEqual(["sprt-new", "sprt-short", "train-long", "queued", "finished"], ordered)
 
     def test_the_web_puts_the_run_that_finishes_first_on_top(self) -> None:
         import forge_lib.web as web
@@ -130,7 +130,9 @@ console.log(JSON.stringify(orderDashboardRuns([
         )
         result = subprocess.run(["node", "-e", probe], text=True, capture_output=True, check=False)
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(["sprt-short", "train-long", "sprt-new", "done"], json.loads(result.stdout))
+        # A run without an ETA yet (a PurpleHaze round 25 s old) is above a
+        # days-long training, not below it.
+        self.assertEqual(["sprt-new", "sprt-short", "train-long", "done"], json.loads(result.stdout))
 
 
 class TakenHostsStayTests(unittest.TestCase):

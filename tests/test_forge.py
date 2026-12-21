@@ -14549,6 +14549,19 @@ console.log(JSON.stringify(orderDashboardRuns([
 
         self.assertEqual("progress=eta~=1h52m", forge.summary_progress(summary))
 
+    def test_a_run_of_plain_tasks_has_an_eta_from_its_done_tasks(self) -> None:
+        # A PurpleHaze SPSA round: 200 game tasks with no progress of their
+        # own. Without an ETA the dashboard sorted it below a 4-day training.
+        summary = {
+            "metadata": {"kind": "selfplay"},
+            "tasks": 200,
+            "counts": {"done": 80, "running": 12, "claimed": 0, "pending": 108, "fail": 0, "stale": 0},
+            "active": [],
+            "observed_task_rate_per_second": 1.0,
+        }
+
+        self.assertEqual("progress=eta~=2m00s", forge.summary_progress(summary))
+
     def test_unbounded_label_eta_waits_for_observed_completions(self) -> None:
         summary = {
             "metadata": {"kind": "label"},

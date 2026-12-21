@@ -569,9 +569,11 @@ _HTML = r"""<!DOCTYPE html>
       return typeof eta === 'number' ? now + eta : Infinity;
     }
 
-    // The active run that finishes first on top; without an ETA, newest first.
+    // The active run that finishes first on top. A run without an ETA yet is
+    // above them (newest first): it has just started, and is mostly a short
+    // one; a days-long training must not sit above it.
     function finishingFirst(a, b) {
-      if (a.finish !== b.finish) return a.finish === Infinity ? 1 : b.finish === Infinity ? -1 : a.finish - b.finish;
+      if (a.finish !== b.finish) return a.finish === Infinity ? -1 : b.finish === Infinity ? 1 : a.finish - b.finish;
       return b.epoch - a.epoch;
     }
 
