@@ -14562,6 +14562,23 @@ console.log(JSON.stringify(orderDashboardRuns([
 
         self.assertEqual("progress=eta~=2m00s", forge.summary_progress(summary))
 
+    def test_plain_tasks_count_their_completion_times(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = {
+                "schema": "forge.task.v1", "name": "spsa-round", "kind": "selfplay", "work_dir": str(root),
+                "state_dir": str(root / "state"), "log_dir": str(root / "logs"), "claim_dir": str(root / "claims"),
+                "tasks": [{"id": f"t{index}", "index": index, "command": "true"} for index in range(10)],
+            }
+            (root / "state").mkdir()
+            now = time.time()
+            for index in range(4):
+                marker = forge.task_done_path(manifest, manifest["tasks"][index])
+                marker.write_text("{}")
+                os.utime(marker, (now - 40 + index * 10, now - 40 + index * 10))
+            summary = forge.status_summary(manifest, lease_seconds=600)
+        self.assertIsNotNone(summary.get("observed_task_rate_per_second"))
+
     def test_unbounded_label_eta_waits_for_observed_completions(self) -> None:
         summary = {
             "metadata": {"kind": "label"},

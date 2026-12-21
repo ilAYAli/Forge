@@ -5630,7 +5630,9 @@ def status_summary(
             else task_state(manifest, task, lease_seconds=lease_seconds)
         )
         counts[state] += 1
-        if unbounded_label_input and state == "done":
+        # A task without progress of its own (a short game task) counts by
+        # when it finished: the run's ETA comes from that rate.
+        if state == "done" and (unbounded_label_input or not task.get("progress")):
             completed_epoch = path_epoch(task_done_path(manifest, task))
             if completed_epoch > 0:
                 completed_task_epochs.append(completed_epoch)
