@@ -618,6 +618,21 @@ def own_scope_prefix() -> list[str]:
     return prefix
 
 
+def process_running(pid: Any) -> bool:
+    """Whether pid is a live process: a zombie (exited, not yet reaped by its
+    parent) still answers kill(pid, 0) but runs nothing."""
+    try:
+        pid = int(pid)
+        os.kill(pid, 0)
+    except (OSError, TypeError, ValueError):
+        return False
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return True  # no /proc (macOS): kill(pid, 0) is all there is
+    return stat.rsplit(")", 1)[-1].split()[:1] != ["Z"]
+
+
 def outliving_command(command: list[str]) -> list[str]:
     """A detached command that must outlive the service that starts it."""
     return [*own_scope_prefix(), *command]

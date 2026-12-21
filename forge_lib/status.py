@@ -5106,6 +5106,26 @@ def selfplay_pgn_progress_data(
 
 # Bullet's ETA: "ETA: 05:26 · in 7h30m" or "ETA: 05:26 (in 7h30m)".
 TRAINER_ETA_RE = re.compile(r"\bETA:\s+[^(·]*?(?:·\s+in|\(in)\s+([0-9dhms]+)")
+# The single-GPU trainer gives only the wall-clock time: "ETA: 25/12 22:10".
+TRAINER_ETA_AT_RE = re.compile(r"\bETA:\s+(\d{1,2})/(\d{1,2})\s+(\d{1,2}):(\d{2})\b")
+
+
+def trainer_eta_seconds(line: str, eta_epoch: float) -> float | None:
+    """Seconds left by the trainer's own ETA on a progress line, if it has one."""
+    if (match := TRAINER_ETA_RE.search(line)) is not None:
+        return parse_compact_duration(match.group(1))
+    if (match := TRAINER_ETA_AT_RE.search(line)) is None:
+        return None
+    day, month, hour, minute = (int(value) for value in match.groups())
+    year = time.localtime(eta_epoch).tm_year
+    for candidate in (year, year + 1):  # an ETA in January, read in December
+        try:
+            at = time.mktime((candidate, month, day, hour, minute, 0, 0, 0, -1))
+        except (OverflowError, ValueError):
+            return None
+        if at >= eta_epoch - 86400:
+            return max(0.0, at - eta_epoch)
+    return None
 
 
 def parse_task_progress_text(text: str, config: Any, *, eta_epoch: float) -> dict[str, Any] | None:
@@ -5150,7 +5170,7 @@ def parse_task_progress_text(text: str, config: Any, *, eta_epoch: float) -> dic
         if latest is not None:
             for index, (line, match) in enumerate(ordered[:12]):
                 done = parse_int(match.groupdict().get("done"))
-                if done is not None and done >= latest - 1 and TRAINER_ETA_RE.search(line):
+                if done is not None and done >= latest - 1 and trainer_eta_seconds(line, eta_epoch) is not None:
                     ordered.insert(0, ordered.pop(index))
                     break
         for line, match in ordered:
@@ -5184,11 +5204,9 @@ def parse_task_progress_text(text: str, config: Any, *, eta_epoch: float) -> dic
             # is positions/s, not this template's progress unit (superbatches),
             # so use the trainer ETA rather than deriving one from that rate.
             # "ETA: 05:26 · in 7h30m" or "ETA: 05:26 (in 7h30m)".
-            trainer_eta = TRAINER_ETA_RE.search(line)
-            if trainer_eta is not None:
-                eta_s = parse_compact_duration(trainer_eta.group(1))
-                if eta_s is not None:
-                    data["eta_s"] = eta_s
+            eta_s = trainer_eta_seconds(line, eta_epoch)
+            if eta_s is not None:
+                data["eta_s"] = eta_s
             fields = progress_match_fields(match, config)
             for key, value in sprt_progress_line_fields(line).items():
                 fields.setdefault(key, value)

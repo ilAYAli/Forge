@@ -1866,8 +1866,7 @@ def start_wait_monitor(
         try:
             existing = read_json(monitor_path)
             pid = int(existing.get("pid") or 0)
-            if pid > 0:
-                os.kill(pid, 0)
+            if pid > 0 and process_running(pid):
                 return pid
         except (OSError, SystemExit, TypeError, ValueError):
             pass

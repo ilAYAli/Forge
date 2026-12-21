@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import time
 import os
 import subprocess
 import sys
@@ -203,6 +204,26 @@ class TrainDistEtaTests(unittest.TestCase):
         per = (5 * 3600 + 4 * 60) / 134
         self.assertEqual(4000, result["total"])
         self.assertAlmostEqual(5 * 3600 + 4 * 60 + 500 * per / 2, result["eta_s"], delta=1.0)
+
+    def test_eta_from_the_single_gpu_trainers_wall_clock_time(self) -> None:
+        """enyo-32.1.1 showed 5d18h from its average since a slow restart; the
+        trainer said 25/12 22:10 for superbatch 3500, which Forge did not read."""
+        cfg = json.loads((Path(__file__).resolve().parents[1] / "templates" / "train-gpu.template.json").read_text())["task"]["progress"]
+        line = (
+            "superbatch \x1b[36m40\x1b[0m/\x1b[36m3500\x1b[0m | \x1b[36m1166\x1b[0mk pos/s"
+            " | started: \x1b[36m02:03\x1b[0m | ETA: \x1b[36m25/12 22:10\x1b[0m\n"
+        )
+        now = time.mktime((2026, 12, 21, 2, 42, 0, 0, 0, -1))
+        data = status.parse_task_progress_text(line, cfg, eta_epoch=now)
+        self.assertEqual((40, 3500), (data["done"], data["total"]))
+        self.assertEqual(time.mktime((2026, 12, 25, 22, 10, 0, 0, 0, -1)) - now, data["eta_s"])
+
+    def test_a_january_eta_read_in_december_is_next_year(self) -> None:
+        now = time.mktime((2026, 12, 30, 12, 0, 0, 0, 0, -1))
+        self.assertEqual(
+            time.mktime((2027, 1, 2, 8, 0, 0, 0, 0, -1)) - now,
+            status.trainer_eta_seconds("superbatch 1/3500 | ETA: 02/01 08:00", now),
+        )
 
 
 if __name__ == "__main__":

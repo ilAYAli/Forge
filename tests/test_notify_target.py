@@ -55,5 +55,26 @@ class NotifyTargetTests(unittest.TestCase):
         self.assertEqual("none", self.notify({"FORGE_NOTIFY_TARGET": "none"}))
 
 
+class ProcessRunningTests(unittest.TestCase):
+    def test_a_zombie_is_not_running(self) -> None:
+        import subprocess
+        from forge_lib.core import process_running
+
+        child = subprocess.Popen(["true"])
+        try:
+            for _ in range(100):  # exited, not reaped: a zombie
+                if not Path(f"/proc/{child.pid}").exists():
+                    break
+                if open(f"/proc/{child.pid}/stat").read().rsplit(")", 1)[-1].split()[0] == "Z":
+                    break
+                import time; time.sleep(0.01)
+            if Path("/proc").is_dir():
+                self.assertFalse(process_running(child.pid))
+            self.assertTrue(process_running(os.getpid()))
+        finally:
+            child.wait()
+        self.assertFalse(process_running(child.pid))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -30,7 +30,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from .core import expand_path, read_json, runs_dir, script_path, write_json
+from .core import expand_path, process_running, read_json, runs_dir, script_path, write_json
 from .engine_names import hash_name, with_versions
 
 SPEED_DIR_NAME = "_speed"
@@ -83,11 +83,7 @@ def speed_run_names() -> list[str]:
 
 
 def process_alive(pid: Any) -> bool:
-    try:
-        os.kill(int(pid), 0)
-    except (OSError, TypeError, ValueError):
-        return False
-    return True
+    return process_running(pid)
 
 
 DRIVER_PID_NAME = "driver.pid"
