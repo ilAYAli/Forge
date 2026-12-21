@@ -3979,6 +3979,11 @@ def run_local_job(args: argparse.Namespace) -> int:
         verbose=args.verbose,
     )
     rc = run_command_stage(label, "deploy", cmd_deploy, deploy_args)
+    if getattr(args, "notify_every", None) is not None and run_dir_for_name(run_name).is_dir():
+        # The run's monitor reads it on each pass, also when it started first.
+        from .progress_notify import write_notify_every
+
+        write_notify_every(run_dir_for_name(run_name), int(args.notify_every))
     if bool(getattr(deploy_args, "queue_handled", False)):
         return rc
     if rc:

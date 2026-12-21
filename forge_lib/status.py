@@ -293,6 +293,8 @@ def state_control_command_args(name: str, args: argparse.Namespace) -> list[str]
         command.extend(["--worker", str(args.worker)])
         if bool(getattr(args, "clear", False)):
             command.append("--clear")
+    elif name == "notify":
+        command.extend(["--every", str(args.every)])
     elif name == "del":
         if bool(getattr(args, "done", False)):
             command.append("--done")
@@ -2996,6 +2998,25 @@ def finalize_sprt_aggregate_decision(
         "cancelled": cancelled,
         "decision": decision,
     }
+
+def cmd_notify(args: argparse.Namespace) -> int:
+    coordinator_runs = configured_coordinator_runs()
+    if coordinator_runs and status_can_delegate(args.run):
+        return run_state_control_on_coordinator("notify", args, coordinator_runs)
+    from .progress_notify import current_step, is_training, write_notify_every
+
+    path = run_manifest_path(args.run)
+    manifest = load_manifest(path)
+    if args.every <= 0:
+        write_notify_every(path.parent, 0)
+        print(f"{path.parent.name}: no progress notifications")
+        return 0
+    after = current_step(path.parent, manifest)
+    write_notify_every(path.parent, args.every, after)
+    unit = "superbatches (saved checkpoints)" if is_training(manifest) else "done tasks"
+    print(f"{path.parent.name}: notify every {args.every} {unit}, after {after}")
+    return 0
+
 
 def cmd_stop(args: argparse.Namespace) -> int:
     coordinator_runs = configured_coordinator_runs()
@@ -6202,6 +6223,9 @@ def _cmd_wait(args: argparse.Namespace) -> int:
     worker_redeploy_history: dict[str, list[float]] = {}
     worker_redeploy_given_up: set[str] = set()
     waiting_for_held_hosts = False
+    from .progress_notify import ProgressNotifier
+
+    progress_notifier = ProgressNotifier(manifest_path.parent)
 
     def deleted() -> int:
         print(f"run deleted while waiting: {manifest_path.parent.name}", file=sys.stderr)
@@ -6314,6 +6338,13 @@ def _cmd_wait(args: argparse.Namespace) -> int:
         if line != last_line:
             print(line, flush=True)
             last_line = line
+        if notify_command:
+            try:
+                for event_payload in progress_notifier.events(manifest, done=counts["done"]):
+                    print(f"wait: {event_payload['event']} {event_payload.get('checkpoint') or event_payload.get('done')}", flush=True)
+                    run_notify_command(notify_command, event_payload, wait=False)
+            except Exception as exc:  # a progress notice must never stop the monitor
+                print(f"wait: progress notification failed: {exc}", file=sys.stderr, flush=True)
 
         # A failed attempt with attempts left is retried by the workers: only
         # a task that used its last attempt fails the run.

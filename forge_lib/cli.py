@@ -79,6 +79,7 @@ COMMAND_GROUPS = [
             "release",
             "heartbeat",
             "drain",
+            "notify",
             "cloud",
             "wait",
             "verify",
@@ -273,6 +274,14 @@ def add_worker_set_options(parser: argparse.ArgumentParser) -> None:
         help="Command run on deploy/wait completion with FORGE_EVENT_JSON and JSON on stdin.",
     )
     parser.add_argument("--no-notify", action="store_true", help="Suppress deploy notifications.")
+    parser.add_argument(
+        "--notify-every",
+        type=int,
+        metavar="N",
+        help="Also notify the starter during the run: a training at each saved checkpoint whose superbatch "
+        "is a multiple of N (run_checkpoint), any other run each N done tasks (run_progress). "
+        "Change it later with forge notify RUN --every N.",
+    )
     parser.add_argument(
         "--task-complete-command",
         help=(
@@ -846,6 +855,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     stop.add_argument("--force", action="store_true", help="Kill active workers and release active claims immediately.")
     stop.set_defaults(func=cmd_stop)
+
+    notify = sub.add_parser(
+        "notify",
+        help="Notify a run's starter during the run, not only at its end.",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+        description=(
+            "A training notifies (run_checkpoint) at each saved checkpoint whose superbatch is a multiple "
+            "of N; any other run (run_progress) each N done tasks. Only what comes after now is announced. "
+            "The notification goes where the run's completion line goes (runs/RUN/notify-target)."
+        ),
+    )
+    notify.add_argument("run", help="Run name or run directory.")
+    notify.add_argument("--every", type=int, required=True, metavar="N", help="Interval; 0 turns it off.")
+    notify.add_argument("--lease-seconds", type=int, default=600, help=argparse.SUPPRESS)
+    notify.set_defaults(func=cmd_notify)
 
     drain = sub.add_parser(
         "drain",

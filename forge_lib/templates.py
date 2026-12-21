@@ -979,6 +979,7 @@ def parse_run_options(raw_args: list[str]) -> tuple[argparse.Namespace, list[str
     parser.add_argument("--merge-force", action="store_true")
     parser.add_argument("--newline-between", action="store_true")
     parser.add_argument("--notify-command")
+    parser.add_argument("--notify-every", type=int)
     parser.add_argument("--task-complete-command")
     parser.add_argument("--task-complete-sync", action="store_true")
     parser.add_argument("--no-color", action="store_true")
@@ -2049,6 +2050,7 @@ def cmd_template_run(args: argparse.Namespace) -> int:
             merge_force=run_options.merge_force,
             newline_between=run_options.newline_between,
             notify_command=notify_command,
+            notify_every=run_options.notify_every,
             task_complete_command=task_complete_command,
             task_complete_sync=task_complete_sync,
             comment=combined or None,

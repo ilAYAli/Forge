@@ -890,6 +890,24 @@ notify_command: "~/code/chess/forge/scripts/forge_event_tmux.sh"
   coordinator over SSH, which carries neither the pane nor
   `FORGE_NOTIFY_TARGET`; only the ntfy notification is sent for it.
 
+### Progress during a run
+
+A run can also notify during the run, through the same notify command and to
+the same pane:
+
+```sh
+forge run train-gpu ... --notify-every 500      # at start
+forge notify train-enyo-32.1.1-... --every 500   # later; 0 turns it off
+```
+
+- A training (`train-gpu`, `train-dist`) sends `run_checkpoint` when its trainer
+  logs `Saved [native-N]` for a multiple of N, after the checkpoint is written:
+  `[forge] run_checkpoint <run>: /…/checkpoints/native-1000 saved 03:01`.
+- Any other run sends `run_progress` each N done tasks.
+- An interval set on a running run starts after what it has already saved or
+  done. Each step is sent once, also after a monitor restart or a resume.
+- The setting is `runs/RUN/notify-every`; the run's wait monitor sends them.
+
 ## Updates
 
 `update` uses `~/.config/forge/workers.json` by default.

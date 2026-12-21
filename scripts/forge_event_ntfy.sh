@@ -56,6 +56,18 @@ elif event_name in ("task_done", "task_fail"):
     if log:
         lines.append(f"  • Log: {log}")
     print("\n".join(lines))
+elif event_name == "run_checkpoint":
+    print("\n".join([
+        f"{base_title()} checkpoint {event.get('checkpoint', '')} saved",
+        f"  • Run: {event.get('run', '')}",
+        f"  • Path: {event.get('host') or ''}:{event.get('path') or event.get('checkpoint', '')} at {event.get('saved_at', '')}",
+    ]))
+elif event_name == "run_progress":
+    print("\n".join([
+        f"{base_title()} progress",
+        f"  • Run: {event.get('run', '')}",
+        f"  • Tasks: {event.get('done', '')}/{event.get('tasks', '')}",
+    ]))
 elif event_name == "worker_given_up":
     print("\n".join([
         f"{base_title()} worker given up",
@@ -130,6 +142,11 @@ elif event_name in ("task_done", "task_fail"):
     rc = event.get("rc")
     verb = "done" if event_name == "task_done" else "FAILED"
     print(f"Forge task {verb}: task={event.get('task', '')} rc={rc} log={event.get('log', '')}.")
+elif event_name == "run_checkpoint":
+    print(f"Forge checkpoint saved: run={event.get('run', '')} checkpoint={event.get('checkpoint', '')} "
+          f"host={event.get('host', '')} path={event.get('path', '')}.")
+elif event_name == "run_progress":
+    print(f"Forge progress: run={event.get('run', '')} tasks={event.get('done', '')}/{event.get('tasks', '')}.")
 elif event_name == "worker_given_up":
     print(f"Forge worker given up: host={event.get('host', '')} run={event.get('run', '')} "
           f"dropped out {event.get('attempts', '?')} times within an hour.")

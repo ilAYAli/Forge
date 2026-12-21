@@ -23,7 +23,12 @@ line=$(printf '%s' "$payload" | python3 -c '
 import json, sys
 e = json.load(sys.stdin)
 event, run = str(e.get("event") or ""), str(e.get("run") or "")
-if event.startswith("run_"):
+if event == "run_checkpoint":
+    where = e.get("path") or ("%s on %s" % (e.get("checkpoint"), e.get("host"))).replace(" on None", "")
+    print("[forge] run_checkpoint %s: %s saved %s" % (run, where, e.get("saved_at") or ""))
+elif event == "run_progress":
+    print("[forge] run_progress %s: tasks=%s/%s" % (run, e.get("done"), e.get("tasks")))
+elif event.startswith("run_"):
     display = e.get("display") if isinstance(e.get("display"), dict) else {}
     keep = [f for f in display.get("fields", []) if str(f).split("=")[0] in ("elo", "ci", "los", "games")]
     print(("[forge] %s %s: %s" % (event, run, " ".join(keep))).rstrip(": "))
