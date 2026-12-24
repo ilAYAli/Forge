@@ -813,6 +813,31 @@ def run_task(
         write_json(task_fail_path(manifest, task), payload)
     return rc
 
+def finished_since_checked(
+    manifest: dict[str, Any],
+    task: dict[str, Any],
+    *,
+    retry_failed: bool,
+    max_attempts: int,
+) -> tuple[bool, int | None]:
+    """Called holding a new claim: did the task finish after the claimer looked?
+
+    A worker that finishes writes its done (or fail) marker and only then lets
+    go of its claim, so whoever takes the claim next sees the marker here.
+    Without this, a task that finished between the look and the claim was
+    played a second time. Returns (skip, attempt to use)."""
+    if task_complete(manifest, task):
+        return True, None
+    fail_path = task_fail_path(manifest, task)
+    if fail_path.exists():
+        if not retry_failed:
+            return True, None
+        attempt = task_attempt_from_payload(read_state_json(fail_path)) + 1
+        if max_attempts > 0 and attempt > max_attempts:
+            return True, None
+        return False, attempt
+    return False, None
+
 def claim_task(
     manifest: dict[str, Any],
     *,
@@ -902,6 +927,14 @@ def claim_task(
                         task_claim.mkdir(parents=True)
                     except FileExistsError:
                         continue
+                    skip, retry_attempt = finished_since_checked(
+                        manifest, task, retry_failed=retry_failed, max_attempts=max_attempts,
+                    )
+                    if skip:
+                        shutil.rmtree(task_claim, ignore_errors=True)
+                        continue
+                    if retry_attempt is not None:
+                        attempt = retry_attempt
                     payload = {
                         "schema": SCHEMA,
                         "task": task["id"],
@@ -1003,6 +1036,14 @@ def claim_task(
             task_claim.mkdir(parents=True)
         except FileExistsError:
             continue
+        skip, retry_attempt = finished_since_checked(
+            manifest, task, retry_failed=retry_failed, max_attempts=max_attempts,
+        )
+        if skip:
+            shutil.rmtree(task_claim, ignore_errors=True)
+            continue
+        if retry_attempt is not None:
+            attempt = retry_attempt
         payload = {
             "schema": SCHEMA,
             "task": task["id"],
