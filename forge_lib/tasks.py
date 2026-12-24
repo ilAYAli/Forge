@@ -554,14 +554,26 @@ def task_state_marker_ids(manifest: dict[str, Any]) -> dict[str, set[str]]:
         for task in manifest.get("tasks") or []
         if isinstance(task, dict)
     }
-    for task_id in list(result["done"]):
-        task = tasks_by_id.get(task_id)
-        if task is None:
-            continue
-        outputs = task_outputs(task, manifest)
+    done_outputs = {
+        task_id: task_outputs(tasks_by_id[task_id], manifest)
+        for task_id in result["done"]
+        if task_id in tasks_by_id
+    }
+    # A directory several outputs share is listed once; an output alone in its
+    # directory (an SPRT shard's) costs one stat, not a listing.
+    sharing: dict[Path, int] = {}
+    for outputs in done_outputs.values():
+        for output in outputs:
+            sharing[output.parent] = sharing.get(output.parent, 0) + 1
+    for task_id, outputs in done_outputs.items():
         missing = False
         for output in outputs:
             parent = output.parent
+            if sharing[parent] < 2:
+                if not output.exists():
+                    missing = True
+                    break
+                continue
             if parent not in output_names:
                 try:
                     output_names[parent] = {entry.name for entry in parent.iterdir()}
@@ -572,7 +584,7 @@ def task_state_marker_ids(manifest: dict[str, Any]) -> dict[str, set[str]]:
                 break
         if not missing:
             continue
-        payload = read_state_json(task_done_path(manifest, task))
+        payload = read_state_json(task_done_path(manifest, tasks_by_id[task_id]))
         if not isinstance(payload, dict) or not payload.get("soft_cancel"):
             result["done"].discard(task_id)
     return result
@@ -942,13 +954,17 @@ def claim_task(
         else manifest_checksum(manifest)
     )
     max_attempts = max(0, int(max_attempts))
+    # One scan of the state directory, not a read of every done marker: a
+    # claim halfway through a 5000-shard match read 2500 files, and the
+    # workers claim about once a second on the coordinator.
+    markers = task_state_marker_ids(manifest)
 
     def claim_order(item: dict[str, Any]) -> tuple[int, bool, int]:
         preferred = str(item.get("claim_worker") or "").strip()
         index = int(item.get("index", 0))
         return (
             0 if preferred == worker else 1 if not preferred else 2,
-            task_fail_path(manifest, item).exists(),
+            str(item.get("id") or "") in markers["fail"],
             -index if preferred == worker else index,
         )
 
@@ -958,12 +974,13 @@ def claim_task(
             continue
         if task_pinned_elsewhere(manifest, task, worker):
             continue
-        if task_complete(manifest, task):
+        task_id = str(task.get("id") or "")
+        if task_id in markers["done"]:
             continue
         fail_path = task_fail_path(manifest, task)
         fail_payload: dict[str, Any] | None = None
         attempt = 1
-        if fail_path.exists():
+        if task_id in markers["fail"]:
             if not retry_failed:
                 continue
             fail_payload = read_state_json(fail_path)

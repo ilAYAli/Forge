@@ -980,6 +980,8 @@ def parse_run_options(raw_args: list[str]) -> tuple[argparse.Namespace, list[str
     parser.add_argument("--newline-between", action="store_true")
     parser.add_argument("--notify-command")
     parser.add_argument("--notify-every", type=int)
+    parser.add_argument("--exclude-workers")
+    parser.add_argument("--exclude-training-hosts", action="store_true")
     parser.add_argument("--task-complete-command")
     parser.add_argument("--task-complete-sync", action="store_true")
     parser.add_argument("--no-color", action="store_true")
@@ -1460,7 +1462,51 @@ def resolved_workers_arg(
             "forge run: missing --workers and no default workers file; "
             "pass --workers HOST[:UTILIZATION],... or create ~/.config/forge/workers.json"
         )
-    return workers
+    return excluded_workers_arg(run_options, workers)
+
+
+def excluded_workers_arg(run_options: argparse.Namespace, workers: str) -> str:
+    """The workers without --exclude-workers and, with --exclude-training-hosts,
+    without the hosts a running training has taken: a match must not slow a
+    training down by the slots its hold leaves on its host."""
+    excluded = {
+        host.strip()
+        for host in str(getattr(run_options, "exclude_workers", None) or "").split(",")
+        if host.strip()
+    }
+    reasons = {host: "--exclude-workers" for host in excluded}
+    if bool(getattr(run_options, "exclude_training_hosts", False)):
+        from .holds import training_hosts
+
+        for host, run in training_hosts().items():
+            reasons.setdefault(host, f"training {run} runs there")
+    if not reasons:
+        return workers
+    cached = getattr(run_options, "_excluded_workers_arg", None)
+    if cached and cached[0] == workers:
+        return cached[1]
+    from .workers import workers_payload_from_arg
+
+    payload = workers_payload_from_arg(workers, default_ok=False)
+    kept = []
+    for worker in payload.get("workers", []):
+        host = str(worker.get("host") or "")
+        if host in reasons:
+            print(f"skipped {host}: {reasons[host]}", file=sys.stderr, flush=True)
+            continue
+        kept.append(worker)
+    if not kept:
+        raise SystemExit("forge run: every worker is excluded")
+    handle = tempfile.NamedTemporaryFile(
+        "w", prefix="forge-workers-", suffix=".json", delete=False, encoding="utf-8",
+    )
+    with handle:
+        json.dump({**payload, "workers": kept}, handle)
+    import atexit
+
+    atexit.register(lambda path=handle.name: Path(path).unlink(missing_ok=True))
+    run_options._excluded_workers_arg = (workers, handle.name)
+    return handle.name
 
 
 def sprt_worker_slots_payload(workers_arg: str, resources: dict[str, Any] | None = None) -> dict[str, Any]:

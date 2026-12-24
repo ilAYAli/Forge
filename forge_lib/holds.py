@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from .capacity import normalize_utilization, parse_utilization
-from .core import read_json, runs_dir, write_json
+from .core import read_json, run_dir_for_name, runs_dir, write_json
 
 HOLDS_FILE = "holds.json"
 HOLDS_SCHEMA = "forge.holds.v2"
@@ -209,6 +209,27 @@ def run_held_hosts(run_name: str, now: float | None = None) -> list[str]:
     now = time.time() if now is None else now
     owner = run_owner(run_name)
     return sorted(host for host, owned in _read().items() if owner in owned and not _expired(owned[owner], now))
+
+
+TRAINING_KINDS = ("train", "distributed-train")
+
+
+def _is_training_run(run_name: str) -> bool:
+    try:
+        kind = read_json(run_dir_for_name(run_name) / "manifest.json").get("kind")
+    except (OSError, ValueError, SystemExit, AttributeError):
+        return run_name.startswith("train-")
+    return str(kind or "").lower() in TRAINING_KINDS
+
+
+def training_hosts(now: float | None = None) -> dict[str, str]:
+    """``{host: run}`` for each host a running training has taken."""
+    result: dict[str, str] = {}
+    for host, owned in sorted(active_owned_holds(now).items()):
+        for owner in sorted(owned):
+            if is_run_owner(owner) and _is_training_run(owner[len(RUN_OWNER_PREFIX):]):
+                result.setdefault(host, owner[len(RUN_OWNER_PREFIX):])
+    return result
 
 
 def active_holds(now: float | None = None) -> dict[str, dict[str, Any]]:

@@ -275,6 +275,16 @@ def add_worker_set_options(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--no-notify", action="store_true", help="Suppress deploy notifications.")
     parser.add_argument(
+        "--exclude-workers",
+        metavar="HOSTS",
+        help="Comma-separated hosts this run must not use, even if the workers file lists them.",
+    )
+    parser.add_argument(
+        "--exclude-training-hosts",
+        action="store_true",
+        help="Leave out the hosts a running training has taken (its hold would still leave this run some slots).",
+    )
+    parser.add_argument(
         "--notify-every",
         type=int,
         metavar="N",
