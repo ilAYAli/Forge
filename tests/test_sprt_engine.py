@@ -45,10 +45,12 @@ elif sys.argv[1] == "stop":
 """
 
 
-def status(state: str, games: int, elo: float, ci: float, los: float, llr: float = 0.1, bound: float = 2.94) -> dict:
-    return {"state": state, "display": {"fields": [
-        f"elo={elo:+.1f}", f"ci={ci}", f"llr={llr}/{bound} (3%)", f"los={los}%", f"games={games}/10k",
-    ]}}
+def status(state: str, games: int, elo: float, ci: float, los: float, llr: float = 0.1, bound: float = 2.94,
+           decision: str = "") -> dict:
+    fields = [f"elo={elo:+.1f}", f"ci={ci}", f"llr={llr}/{bound} (3%)", f"los={los}%", f"games={games}/10k"]
+    if decision:
+        fields.append(f"sprt={decision}")
+    return {"state": state, "display": {"fields": fields}}
 
 
 @unittest.skipUnless(shutil.which("jq"), "needs jq")
@@ -71,7 +73,7 @@ class SprtEngineScriptTests(unittest.TestCase):
         self.env = {
             **os.environ, "HOME": str(self.home), "PATH": f"{self.home / 'bin'}:{os.environ['PATH']}",
             "FAKE_LOG": str(self.log), "FAKE_STATUS": str(self.home / "status"),
-            "ENYO": str(self.home / "no-enyo"), "GATE_POLL_SECONDS": "0",
+            "ENYO": str(self.home / "no-enyo"),
         }
 
     def statuses(self, *payloads: dict) -> None:
@@ -109,33 +111,32 @@ class SprtEngineScriptTests(unittest.TestCase):
         self.assertEqual("2.5", self.option(sprt, "--elo1"))
 
     def test_the_gate_is_the_documented_one(self) -> None:
-        self.statuses(status("current", 900, 2.0, 9.0, 70.0), status("done", 10000, 0.8, 2.4, 74.0))
+        self.statuses(status("done", 10000, 0.8, 2.4, 74.0, llr=0.4, bound=2.2))
         sprt, calls, output = self.run_script("--gate")
-        self.assertEqual(("0", "1.5", "0.1", "0.1", "10000"), (
+        self.assertEqual(("0", "1.5", "0.1", "0.1", "10000", "logistic", "2000,4000"), (
             self.option(sprt, "--elo0"), self.option(sprt, "--elo1"), self.option(sprt, "--alpha"),
-            self.option(sprt, "--beta"), self.option(sprt, "--games")))
-        self.assertNotIn("--wait", sprt)  # the script waits, to reject early
+            self.option(sprt, "--beta"), self.option(sprt, "--games"), self.option(sprt, "--sprt-model"),
+            self.option(sprt, "--reject-at")))
+        # Forge stops the run at the bounds and at the reject checks itself.
+        self.assertIn("--wait", sprt)
         self.assertNotIn("stop", [call[0] for call in calls])
         self.assertIn("kept only if it simplifies the code", output)
 
-    def test_the_gate_rejects_early_when_elo_plus_ci_is_below_zero(self) -> None:
-        self.statuses(
-            status("current", 1500, -9.0, 12.0, 10.0),
-            status("current", 2100, -6.0, 5.0, 3.0),
-            status("current", 2500, -6.0, 5.0, 3.0),
-        )
-        _, calls, output = self.run_script("--gate")
-        self.assertIn(["stop", calls[0][calls[0].index("--run") + 1]], calls)
-        self.assertIn("rejected early at 2100 games", output)
+    def test_without_the_gate_the_model_is_fastchess_default(self) -> None:
+        self.statuses(status("done", 4000, 1.0, 5.0, 60.0))
+        sprt, _, _ = self.run_script()
+        self.assertEqual("normalized", self.option(sprt, "--sprt-model"))
+        self.assertNotIn("--reject-at", sprt)
 
-    def test_the_gate_checks_again_at_4000(self) -> None:
-        self.statuses(
-            status("current", 2050, -1.0, 4.0, 40.0),
-            status("current", 4010, -2.0, 1.5, 20.0),
-        )
-        _, calls, output = self.run_script("--gate")
-        self.assertIn("stop", [call[0] for call in calls])
-        self.assertIn("rejected early at 4010 games", output)
+    def test_the_gate_reports_forges_early_reject(self) -> None:
+        self.statuses(status("done", 2004, -6.0, 5.0, 3.0, llr=-1.1, bound=2.2, decision="rejected_at_2000"))
+        _, _, output = self.run_script("--gate")
+        self.assertIn("rejected early at 2000 games: elo + ci = -6.0 + 5.0 < 0", output)
+
+    def test_the_gate_reports_a_bound(self) -> None:
+        self.statuses(status("done", 6100, -2.0, 3.0, 9.0, llr=-2.21, bound=2.2, decision="H0_accepted"))
+        _, _, output = self.run_script("--gate")
+        self.assertIn("H0 accepted", output)
 
 
 class ExcludedWorkersTests(unittest.TestCase):

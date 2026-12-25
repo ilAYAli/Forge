@@ -115,6 +115,42 @@ class PooledLlrTests(unittest.TestCase):
         self.assertNotAlmostEqual(normalized, logistic, places=2)
 
 
+class SprtModelOptionTests(unittest.TestCase):
+    def parameters(self, *args: str) -> tuple[dict, dict]:
+        import tempfile
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[1]
+        template_path = root / "templates" / "sprt.template.json"
+        template = forge.load_template(template_path)
+        with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
+            engine = Path(tmp) / "enyo_637c4be"
+            engine.write_text("#!/bin/sh\n", encoding="utf-8")
+            engine_arg = "~/" + str(engine.relative_to(Path.home()))
+            net = Path(tmp) / "n.nn"
+            net.write_bytes(b"net")
+            book = Path(tmp) / "book.epd"
+            book.write_text("", encoding="utf-8")
+            net_arg = "~/" + str(net.relative_to(Path.home()))
+            book_arg = "~/" + str(book.relative_to(Path.home()))
+            params = forge.parse_sprt_template_parameters(
+                "sprt", template, [
+                    "--candidate", engine_arg, "--reference", engine_arg, "--candidate-net", net_arg,
+                    "--reference-net", net_arg, "--book", book_arg, "--games", "256", "--shards", "1", *args])
+            manifest = forge.expand_template("sprt", template_path, template, params)
+        return params, manifest
+
+    def test_the_gate_model_reaches_the_run_but_not_the_wrapper(self) -> None:
+        _params, manifest = self.parameters("--elo1", "1.5", "--sprt-model", "logistic")
+        hypothesis = manifest_metadata({**manifest, "kind": "sprt"})["sprt_hypothesis"]
+        self.assertEqual(("logistic", 1.5), (hypothesis["model"], hypothesis["elo1"]))
+        self.assertNotIn("sprt-model", manifest["tasks"][0]["command"])
+
+    def test_an_unknown_model_is_refused(self) -> None:
+        with self.assertRaises(SystemExit):
+            self.parameters("--sprt-model", "bayesian")
+
+
 def sprt_llr_points_limit() -> int:
     from forge_lib import status
 

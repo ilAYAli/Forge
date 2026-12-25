@@ -175,6 +175,10 @@
       "default": 0.1,
       "help": "SPRT false-negative probability"
     },
+    "sprt_model": {
+      "default": "normalized",
+      "help": "Elo model of the run's LLR: normalized (fastchess's default) or logistic. Forge pools the shards' pairs and computes the LLR itself"
+    },
     "restart": {
       "default": "on",
       "help": "SPRT restart mode"

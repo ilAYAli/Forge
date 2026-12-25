@@ -423,6 +423,8 @@ SPRT_TEMPLATE_CONTROL_ARGS = {
     "reference_net",
     "reject_at",
     "shards",
+    # The sprt wrapper passes no model to fastchess; Forge computes the run's LLR.
+    "sprt_model",
 }
 
 
@@ -823,6 +825,8 @@ def parse_sprt_template_parameters(template_name: str, template: dict[str, Any],
         probability = float(values.get(key, 0.1))
         if not 0.0 < probability < 1.0:
             raise SystemExit(f"sprt: --{key} must be between 0 and 1")
+    if str(values.get("sprt_model") or "normalized") not in {"normalized", "logistic"}:
+        raise SystemExit("sprt: --sprt-model must be normalized or logistic")
     if int(values.get("book_offset", 0)) < 0:
         raise SystemExit("sprt: --book-offset must be non-negative")
     if str(values.get("reject_at") or "").strip():

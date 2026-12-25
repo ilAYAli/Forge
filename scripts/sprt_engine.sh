@@ -94,12 +94,14 @@ BETA=1e-300
 ELO0=0
 ELO1=5
 KEEP_LOS=95
-# The Elo gate of Enyo's AGENTS.md (--gate): SPRT [0, 1.5], alpha = beta = 0.1,
-# cap 10000 games, rejected early at 2000 and 4000 games if elo + ci < 0,
-# kept at the cap if LOS >= 80% (50-80%: only a simplification; < 50%: rejected).
+# The Elo gate of Enyo's AGENTS.md (--gate): SPRT logistic [0, 1.5],
+# alpha = beta = 0.1, cap 10000 games, rejected early at 2000 and 4000 games
+# if elo + ci < 0, kept at the cap if LOS >= 80% (50-80%: only a
+# simplification; < 50%: rejected).  Forge stops the run at the LLR bounds
+# (one LLR of the pooled pairs) and at the early-reject checks itself.
 GATE=
-GATE_CHECKS="2000 4000"
-GATE_POLL_SECONDS=${GATE_POLL_SECONDS:-120}
+GATE_REJECT_AT=2000,4000
+SPRT_MODEL=normalized
 # A host a running training has taken plays no games: its hold would still
 # leave the match a few slots there, and they slow the training down.
 EXCLUDE_WORKERS=
@@ -202,11 +204,12 @@ if [[ -n "$GATE" ]]; then
     [[ -n "${ALPHA_SET:-}" ]] || ALPHA=0.1
     [[ -n "${BETA_SET:-}" ]] || BETA=0.1
     [[ -n "${GAMES_SET:-}" ]] || GAMES=10000
+    SPRT_MODEL=logistic
     KEEP_LOS=80
 fi
 
 if [[ -z "$CANDIDATE" ]]; then
-    echo "usage: $0 [--candidate ENGINE (default reference)] [--reference ENGINE (default stockfish)] [--candidate-net NET (default reference.nn)] [--reference-net NET (default nn-1a298aa575a0.nnue)] [--games COUNT (default 4000)] [--alpha VALUE (default 1e-300)] [--beta VALUE (default 1e-300)] [--elo0 ELO (default 0)] [--elo1 ELO (default 5)] [--gate (the Elo gate: [0, 1.5], alpha = beta = 0.1, 10000 games, early reject at 2000 and 4000)] [--candidate-tc TC] [--reference-tc TC (default 10+0.1 for both)] [--nodes N (fixed nodes per move, no clock)] [--exclude-workers HOSTS] [--include-training-hosts (let a training's host play)] [--comment TEXT (replaces the commit subject)]" >&2
+    echo "usage: $0 [--candidate ENGINE (default reference)] [--reference ENGINE (default stockfish)] [--candidate-net NET (default reference.nn)] [--reference-net NET (default nn-1a298aa575a0.nnue)] [--games COUNT (default 4000)] [--alpha VALUE (default 1e-300)] [--beta VALUE (default 1e-300)] [--elo0 ELO (default 0)] [--elo1 ELO (default 5)] [--gate (the Elo gate: logistic [0, 1.5], alpha = beta = 0.1, 10000 games, early reject at 2000 and 4000)] [--candidate-tc TC] [--reference-tc TC (default 10+0.1 for both)] [--nodes N (fixed nodes per move, no clock)] [--exclude-workers HOSTS] [--include-training-hosts (let a training's host play)] [--comment TEXT (replaces the commit subject)]" >&2
     exit 2
 fi
 if [[ -n "$NODES" && ( -n "$CANDIDATE_TC" || -n "$REFERENCE_TC" ) ]]; then
@@ -257,25 +260,26 @@ printf '%s\n' \
     "--games $GAMES" \
     "--alpha $ALPHA" \
     "--beta $BETA" \
-    "--elo0 $ELO0 --elo1 $ELO1" \
+    "--elo0 $ELO0 --elo1 $ELO1 --sprt-model $SPRT_MODEL" \
     "${FORGE_LIMITS[*]}"
 
 FORGE_WORKERS=()
 [[ -n "$EXCLUDE_WORKERS" ]] && FORGE_WORKERS+=(--exclude-workers "$EXCLUDE_WORKERS")
 [[ -n "$EXCLUDE_TRAINING_HOSTS" ]] && FORGE_WORKERS+=(--exclude-training-hosts)
-# The gate waits itself, to reject early; otherwise Forge waits.
-FORGE_WAIT=(--wait)
-[[ -n "$GATE" ]] && FORGE_WAIT=()
+FORGE_GATE=()
+[[ -n "$GATE" ]] && FORGE_GATE=(--reject-at "$GATE_REJECT_AT")
 
 set +x
 forge sprt \
     --run "$RUN" \
-    ${FORGE_WAIT[@]+"${FORGE_WAIT[@]}"} \
+    --wait \
+    ${FORGE_GATE[@]+"${FORGE_GATE[@]}"} \
     ${FORGE_WORKERS[@]+"${FORGE_WORKERS[@]}"} \
     --alpha "$ALPHA" \
     --beta "$BETA" \
     --elo0 "$ELO0" \
     --elo1 "$ELO1" \
+    --sprt-model "$SPRT_MODEL" \
     --comment "$COMMENT" \
     --book "$BOOK" \
     --candidate "$CANDIDATE" \
@@ -288,37 +292,6 @@ forge sprt \
     "${FORGE_LIMITS[@]}" \
     --threads 1
 
-field() {
-    jq -r --arg key "$1" '.display.fields[] | select(startswith($key + "=")) | split("=")[1]' <<< "$2" | head -1
-}
-
-# The gate's early reject: at 2000 and 4000 games, a run whose elo + ci is
-# below 0 can no longer be kept; it is stopped there.
-early_reject=
-if [[ -n "$GATE" ]]; then
-    checks=($GATE_CHECKS)
-    while :; do
-        result=$(forge status "$RUN" --json 2>/dev/null) || { sleep "$GATE_POLL_SECONDS"; continue; }
-        state=$(jq -r '.state // ""' <<< "$result")
-        case "$state" in
-            current|stopping|queued|stalled|"") ;;
-            *) break ;;
-        esac
-        played=$(field games "$result"); played=${played%%/*}
-        if [[ ${#checks[@]} -gt 0 && "$played" =~ ^[0-9]+$ ]] && (( played >= checks[0] )); then
-            elo=$(field elo "$result"); ci=$(field ci "$result")
-            checks=("${checks[@]:1}")
-            if [[ -n "$elo" && -n "$ci" ]] && awk -v e="$elo" -v c="$ci" 'BEGIN { exit !(e + c < 0) }'; then
-                early_reject="rejected early at $played games: elo + ci = $elo + $ci < 0"
-                echo "$early_reject; stopping $RUN" >&2
-                forge stop "$RUN" >/dev/null || true
-                break
-            fi
-        fi
-        sleep "$GATE_POLL_SECONDS"
-    done
-fi
-
 result=$(forge status "$RUN" --json)
 
 elo=$(jq -r '.display.fields[] | select(startswith("elo=")) | split("=")[1]' <<< "$result")
@@ -329,6 +302,7 @@ llr_bound=$(jq -r '.display.fields[] | select(startswith("llr=")) | split("=")[1
 games=$(jq -r '.display.fields[] | select(startswith("games=")) | split("=")[1]' <<< "$result")
 ci=$(jq -r '.display.fields[] | select(startswith("ci=")) | split("=")[1]' <<< "$result")
 los=$(jq -r '.display.fields[] | select(startswith("los=")) | split("=")[1]' <<< "$result")
+decision=$(jq -r '.display.fields[] | select(startswith("sprt=")) | split("=")[1]' <<< "$result" | head -1)
 
 if [[ -z "$elo" || -z "$ci" || -z "$llr" || -z "$llr_bound" || -z "$los" || -z "$games" ]]; then
     echo "Error: Forge returned incomplete SPRT results for '$RUN'." >&2
@@ -342,7 +316,10 @@ verdict=$(awk -v llr="$llr" -v bound="$llr_bound" -v los="${los%\%}" -v keep="$K
     else if (gate != "" && los + 0 >= 50) print "inconclusive at the cap: kept only if it simplifies the code (50% <= LOS < " keep "%)"
     else                              print "inconclusive at the cap: not kept (LOS < " (gate != "" ? 50 : keep) "%)"
 }')
-[[ -n "$early_reject" ]] && verdict=$early_reject
+# Forge's early reject: sprt=rejected_at_2000 when elo + ci < 0 there.
+if [[ "$decision" == rejected_at_* ]]; then
+    verdict="rejected early at ${decision#rejected_at_} games: elo + ci = $elo + $ci < 0"
+fi
 
 printf 'elo=%s ci=%s llr=%s/%s los=%s games=%s: %s\n' \
     "$elo" "$ci" "$llr" "$llr_bound" "$los" "$games" "$verdict"
