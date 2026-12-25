@@ -307,6 +307,16 @@ printf '%s\n' 'coordinator.example.net:/srv/forge/runs' > runs/coordinator
 `FORGE_RUNS_DIR` changes the local run root. `FORGE_COORDINATOR_RUNS`
 overrides `runs/coordinator`.
 
+An SPRT run's `elo`, `ci` and `llr` come from the pairs of all its shards
+pooled together; one shard's LLR says little and shard LLRs do not add up.
+The LLR uses the run's `--elo0`, `--elo1`, `--alpha` and `--beta` and
+`--sprt-model` (`normalized`, fastchess's default, or `logistic`), and Forge
+stops the run when it reaches a bound.  `--reject-at 2000,4000` also stops it
+as rejected when, at those game counts, `elo + ci < 0`.
+`scripts/sprt_engine.sh --gate` runs Enyo's Elo gate this way: logistic
+[0, 1.5], alpha = beta = 0.1, 10000 games, `--reject-at 2000,4000`.  Without
+`--gate` its bounds are so wide that a run plays to its game cap.
+
 ## Reports
 
 Templates may declare reports alongside their run configuration. The SPRT
