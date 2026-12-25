@@ -7,6 +7,7 @@ import sqlite3
 from .calibration import adaptive_blended_throughput, adaptive_rate_warmup_units
 from .config import config_workers_path, default_notify_command, speedup_single_host_workers
 from .core import *
+from . import sprt_llr
 from .engine_names import with_versions
 from .manifest import *
 from .tasks import *
@@ -4070,6 +4071,7 @@ def run_progress_graph_from_rows(
         sprt_rows,
         sprt_series_names,
         x_total=x_total if isinstance(x_total, int) else None,
+        hypothesis=manifest_metadata(manifest).get("sprt_hypothesis"),
     ).items():
         points_by_name[name] = points
         if sprt_series_names.get(name) == "llr" and sprt_llr_bound is not None:
@@ -4153,11 +4155,39 @@ def pentanomial_elo_ci(pentanomial: list[int]) -> tuple[float, float] | None:
     elo_derivative = 400.0 / (math.log(10.0) * score_rate * (1.0 - score_rate))
     return elo, 1.96 * score_standard_error * elo_derivative
 
+def summary_sprt_hypothesis(summary: dict[str, Any]) -> dict[str, Any]:
+    metadata = summary.get("metadata")
+    hypothesis = metadata.get("sprt_hypothesis") if isinstance(metadata, dict) else None
+    return sprt_llr.hypothesis_from_parameters(hypothesis)
+
+def pooled_sprt_llr(
+    hypothesis: dict[str, Any],
+    pentanomial: list[int] | None,
+    wdl: list[int] | None,
+) -> float | None:
+    """The run's LLR from its pooled pairs, else its pooled games.
+
+    Per-shard LLRs are not additive (see forge_lib/sprt_llr.py); None when
+    the shards reported neither pairs nor W/D/L.
+    """
+    elo0, elo1 = float(hypothesis["elo0"]), float(hypothesis["elo1"])
+    model = str(hypothesis["model"])
+    if pentanomial is not None and sum(pentanomial) > 0:
+        return sprt_llr.pentanomial_llr(pentanomial, elo0, elo1, model)
+    if wdl is not None and sum(wdl) > 0:
+        wins, draws, losses = wdl
+        return sprt_llr.trinomial_llr(losses, draws, wins, elo0, elo1, model)
+    return None
+
+# The pooled LLR is refitted at this many points along the graph at most.
+SPRT_LLR_GRAPH_POINTS = 400
+
 def sprt_aggregate_graph_points(
     rows: list[dict[str, Any]],
     series_names: dict[str, str],
     *,
     x_total: int | None = None,
+    hypothesis: dict[str, Any] | None = None,
 ) -> dict[str, list[dict[str, float]]]:
     if not rows or not series_names:
         return {}
@@ -4174,13 +4204,19 @@ def sprt_aggregate_graph_points(
     llr_seen = False
     pentanomial = [0, 0, 0, 0, 0]
     pentanomial_seen = False
+    wdl = [0, 0, 0]
+    wdl_seen = False
+    llr_hypothesis = sprt_llr.hypothesis_from_parameters(hypothesis)
+    wants_llr = "llr" in series_names.values()
+    llr_step = max(1, -(-len(rows) // SPRT_LLR_GRAPH_POINTS))
     def row_x(row: dict[str, Any]) -> float:
         try:
             return float(row["x"])
         except (KeyError, TypeError, ValueError):
             return math.inf
 
-    for row in sorted(rows, key=row_x):
+    ordered_rows = sorted(rows, key=row_x)
+    for row_index, row in enumerate(ordered_rows):
         x = row_x(row)
         if not math.isfinite(x):
             continue
@@ -4205,10 +4241,31 @@ def sprt_aggregate_graph_points(
                 for index, part in enumerate(parts):
                     pentanomial[index] += int(part)
                 pentanomial_seen = True
+        wdl_text = normalize_progress_fields(fields).get("wdl")
+        if isinstance(wdl_text, str):
+            parts = wdl_text.split("/")
+            if len(parts) == 3 and all(part.isdigit() for part in parts):
+                for index, part in enumerate(parts):
+                    wdl[index] += int(part)
+                wdl_seen = True
         llr, _bound = progress_field_llr(fields)
         if math.isfinite(llr):
             llr_total += llr
             llr_seen = True
+        if wants_llr and (pentanomial_seen or wdl_seen):
+            # Refitting the pooled LLR at every 2-game shard is too slow for
+            # a 10000-game run; a few hundred points draw the same line.
+            if row_index % llr_step == 0 or row_index == len(ordered_rows) - 1:
+                pooled = pooled_sprt_llr(
+                    llr_hypothesis,
+                    pentanomial if pentanomial_seen else None,
+                    wdl if wdl_seen else None,
+                )
+                if pooled is not None:
+                    llr_total = pooled
+                    llr_seen = True
+            else:
+                llr_seen = False
         for name, field_name in series_names.items():
             if field_name == "elo" and weight_total > 0 and cumulative_done >= SPRT_ELO_GRAPH_MIN_GAMES:
                 paired = pentanomial_elo_ci(pentanomial) if pentanomial_seen else None
@@ -4820,6 +4877,18 @@ def sprt_aggregate_stats(summary: dict[str, Any]) -> dict[str, Any]:
 
     if weight_total <= 0:
         return {}
+    hypothesis = summary_sprt_hypothesis(summary)
+    pooled_llr = pooled_sprt_llr(
+        hypothesis,
+        pentanomial if pentanomial_available else None,
+        [wins, draws, losses] if wdl_available else None,
+    )
+    llr_lower: float | None = -llr_bound if llr_bound is not None else None
+    if pooled_llr is not None:
+        llr_total = pooled_llr
+        llr_count = max(llr_count, 1)
+        llr_lower, llr_bound = sprt_llr.llr_bounds(float(hypothesis["alpha"]), float(hypothesis["beta"]))
+        llr_mixed_bound = False
     return {
         "weighted_score": weighted_score,
         "weighted_los": weighted_los,
@@ -4832,6 +4901,7 @@ def sprt_aggregate_stats(summary: dict[str, Any]) -> dict[str, Any]:
         "llr_total": llr_total,
         "llr_count": llr_count,
         "llr_bound": llr_bound,
+        "llr_lower": llr_lower,
         "llr_mixed_bound": llr_mixed_bound,
         "wdl": [wins, draws, losses] if wdl_available else None,
         "pentanomial": pentanomial if pentanomial_available else None,
@@ -4909,10 +4979,12 @@ def sprt_aggregate_decision(summary: dict[str, Any]) -> dict[str, Any] | None:
         return None
     llr = float(stats["llr_total"])
     bound = abs(float(bound))
+    lower = stats.get("llr_lower")
+    lower = float(lower) if isinstance(lower, (int, float)) and math.isfinite(float(lower)) else -bound
     if llr >= bound:
         side = "H1"
         result = "accepted"
-    elif llr <= -bound:
+    elif llr <= lower:
         side = "H0"
         result = "rejected"
     else:
@@ -5422,6 +5494,7 @@ def active_host_totals(
     host_done: dict[str, dict[str, int]],
     active: list[dict[str, Any]],
     manifest_kind: str,
+    sprt_hypothesis: dict[str, Any] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """What each machine now at work has done in this run, its current tasks included.
 
@@ -5437,7 +5510,10 @@ def active_host_totals(
             continue
         unit, count = next(iter(done.items()))
         # The run's own formulas, so a machine's numbers compare with the header's.
-        fields = sprt_aggregate_fields({"rows": rows, "metadata": {"kind": manifest_kind}})
+        fields = sprt_aggregate_fields({"rows": rows, "metadata": {
+            "kind": manifest_kind,
+            **({"sprt_hypothesis": sprt_hypothesis} if sprt_hypothesis else {}),
+        }})
         totals[host] = {
             "unit": unit,
             "done": count,
@@ -5902,7 +5978,10 @@ def status_summary(
         "throughput": throughput,
         "groups": groups,
         "active": active,
-        "host_totals": active_host_totals(host_rows, host_done, active, manifest_kind),
+        "host_totals": active_host_totals(
+            host_rows, host_done, active, manifest_kind,
+            manifest_metadata(manifest).get("sprt_hypothesis"),
+        ),
         "pending": pending,
         "pending_groups": pending_groups,
         "rows": rows,
