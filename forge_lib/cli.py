@@ -88,6 +88,7 @@ COMMAND_GROUPS = [
             "merge",
             "self-update",
             "version",
+            "prune",
         ],
     ),
 ]
@@ -1007,6 +1008,30 @@ def build_parser() -> argparse.ArgumentParser:
     update.add_argument("--timeout-seconds", type=float, default=300.0, help="Timeout per worker update.")
     update.add_argument("--include-paused", action="store_true", help=INCLUDE_PAUSED_HELP)
     update.set_defaults(func=cmd_update)
+
+    from .prune import DEFAULT_ORPHAN_DAYS, cmd_prune
+
+    prune = sub.add_parser(
+        "prune",
+        help="Remove worker-state and staged task inputs that no run can use any more.",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+        description=(
+            "List, on each worker, the worker-state of done runs and of runs this "
+            "coordinator no longer has, and staged task inputs only done runs or "
+            "no run name. Nothing a running, queued, stopped or failed run may use "
+            "is touched, nor a directory a worker process holds. Without --yes it "
+            "only lists."
+        ),
+    )
+    prune.add_argument("workers", nargs="?", help=WORKERS_ARG_HELP_WITH_DEFAULT)
+    prune.add_argument("--yes", action="store_true", help="Remove what is listed.")
+    prune.add_argument("--orphan-days", type=float, default=DEFAULT_ORPHAN_DAYS,
+                       help="Remove what no run on this coordinator names only after it is unchanged this long.")
+    prune.add_argument("--json", action="store_true", help="Print the plan and results as JSON.")
+    prune.add_argument("--lease-seconds", type=int, default=600, help="Claim lease duration before stale.")
+    prune.add_argument("--timeout-seconds", type=float, default=120.0, help="Timeout per worker.")
+    prune.add_argument("--include-paused", action="store_true", help=INCLUDE_PAUSED_HELP)
+    prune.set_defaults(func=cmd_prune)
 
     version = sub.add_parser(
         "version",

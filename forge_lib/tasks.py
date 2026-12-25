@@ -2139,10 +2139,18 @@ def cleanup_task_input_dirs(
             print(f"cleanup task input {path}: {exc}", file=sys.stderr)
 
 
+def lock_dir_for(manifest_path: Path, run_name: str) -> Path:
+    """Inside the run's worker-state directory, which `forge del` removes.
+
+    A worker process holds its lock there while it lives; `forge prune`
+    leaves a directory alone while any lock in it is held.
+    """
+    return manifest_path.parent / "worker-state" / (run_name or "unnamed") / "locks"
+
+
 def acquire_worker_id_lock(manifest_path: Path, run_name: str, worker_id: str) -> Any | None:
     """Hold an exclusive per-(run, worker ID) lock for this process's lifetime."""
-    # Inside the run's worker-state directory, which `forge del` removes.
-    lock_dir = manifest_path.parent / "worker-state" / (run_name or "unnamed") / "locks"
+    lock_dir = lock_dir_for(manifest_path, run_name)
     lock_dir.mkdir(parents=True, exist_ok=True)
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", f"{run_name}--{worker_id}")
     handle = (lock_dir / f"{safe}.lock").open("a+")
@@ -2179,6 +2187,14 @@ def cmd_work(args: argparse.Namespace) -> int:
     if work_lock is None:
         print(f"{worker_id}: another worker process with this ID is running; exiting", flush=True)
         return 0
+    # Which coordinator this worker-state belongs to: `forge prune` on another
+    # coordinator leaves it alone.
+    try:
+        coordinator_host, _path = parse_coordinator(str(args.coordinator))
+        marker = lock_dir_for(local_manifest_path, str(local_manifest_base.get("name") or "")).parent / "coordinator"
+        marker.write_text(f"{coordinator_host or ''}\n", encoding="utf-8")
+    except OSError:
+        pass
     check_coordinator_cli(args.coordinator)
     check_requirements(local_manifest)
     completed = 0

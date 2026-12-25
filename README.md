@@ -557,6 +557,25 @@ on that worker (for example, a CUDA toolkit path). Inline entries inherit matchi
 worker-file defaults. An entry with a `cloud` object is a [cloud pool](#cloud-workers),
 not a host.
 
+### Disk space
+
+A worker keeps each run's local state in `<cache>/worker-state/<run>` and the
+inputs staged for labeling and conversion tasks in
+`~/.cache/forge/task-inputs`.  Forge removes a run's worker-state when the run
+completes or is deleted, but a worker that was unreachable then, or a run
+directory removed by hand, leaves it behind.  `forge prune` lists what no run
+can use any more; `forge prune --yes` removes it:
+
+- the worker-state of a done run (its results are on the coordinator), and of
+  a run this coordinator does not have that is unchanged for `--orphan-days`
+  (7), unless it belongs to another coordinator;
+- staged inputs only done runs name, or that no run names and are unchanged
+  for `--orphan-days`.
+
+A running, queued, stopped or failed run keeps everything, since it may be
+resumed, and a directory whose lock a live worker process holds is never
+removed.
+
 ## Cloud Workers
 
 A cloud pool rents workers for a run and returns them when it ends:
