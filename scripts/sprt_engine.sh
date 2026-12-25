@@ -99,6 +99,12 @@ KEEP_LOS=95
 # if elo + ci < 0, kept at the cap if LOS >= 80% (50-80%: only a
 # simplification; < 50%: rejected).  Forge stops the run at the LLR bounds
 # (one LLR of the pooled pairs) and at the early-reject checks itself.
+# --gate-neutral, for a simplification or neutral rewrite: SPRT logistic
+# [-2.5, 0.5], alpha = beta = 0.1, cap 10000 games, the same early reject.
+# H1 means "not worse", H0 "worse"; at the cap the sign of the LLR decides.
+# Simulated (4000 runs each, Enyo-vs-Enyo pair rates): true -2.5 Elo is
+# judged not worse 11% of the time; -1: 50%; 0: 79%; +0.5: 88%; about
+# 4800-5800 games on average, 15-22% of runs reach the cap.
 GATE=
 GATE_REJECT_AT=2000,4000
 SPRT_MODEL=normalized
@@ -178,7 +184,13 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         --gate)
-            GATE=1
+            [[ "$GATE" != neutral ]] || { echo "Error: --gate and --gate-neutral exclude each other." >&2; exit 2; }
+            GATE=gain
+            shift
+            ;;
+        --gate-neutral)
+            [[ "$GATE" != gain ]] || { echo "Error: --gate and --gate-neutral exclude each other." >&2; exit 2; }
+            GATE=neutral
             shift
             ;;
         --exclude-workers)
@@ -191,7 +203,7 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         *)
-            echo "Error: Invalid argument '$1'. Only --candidate, --reference, --candidate-net, --reference-net, --games, --alpha, --beta, --elo0, --elo1, --gate, --candidate-tc, --reference-tc, --nodes, --exclude-workers, --include-training-hosts and --comment flags are allowed." >&2
+            echo "Error: Invalid argument '$1'. Only --candidate, --reference, --candidate-net, --reference-net, --games, --alpha, --beta, --elo0, --elo1, --gate, --gate-neutral, --candidate-tc, --reference-tc, --nodes, --exclude-workers, --include-training-hosts and --comment flags are allowed." >&2
             exit 2
             ;;
     esac
@@ -199,8 +211,13 @@ done
 
 # The gate's values; an option given explicitly still wins.
 if [[ -n "$GATE" ]]; then
-    [[ -n "${ELO0_SET:-}" ]] || ELO0=0
-    [[ -n "${ELO1_SET:-}" ]] || ELO1=1.5
+    if [[ "$GATE" == neutral ]]; then
+        [[ -n "${ELO0_SET:-}" ]] || ELO0=-2.5
+        [[ -n "${ELO1_SET:-}" ]] || ELO1=0.5
+    else
+        [[ -n "${ELO0_SET:-}" ]] || ELO0=0
+        [[ -n "${ELO1_SET:-}" ]] || ELO1=1.5
+    fi
     [[ -n "${ALPHA_SET:-}" ]] || ALPHA=0.1
     [[ -n "${BETA_SET:-}" ]] || BETA=0.1
     [[ -n "${GAMES_SET:-}" ]] || GAMES=10000
@@ -209,7 +226,7 @@ if [[ -n "$GATE" ]]; then
 fi
 
 if [[ -z "$CANDIDATE" ]]; then
-    echo "usage: $0 [--candidate ENGINE (default reference)] [--reference ENGINE (default stockfish)] [--candidate-net NET (default reference.nn)] [--reference-net NET (default nn-1a298aa575a0.nnue)] [--games COUNT (default 4000)] [--alpha VALUE (default 1e-300)] [--beta VALUE (default 1e-300)] [--elo0 ELO (default 0)] [--elo1 ELO (default 5)] [--gate (the Elo gate: logistic [0, 1.5], alpha = beta = 0.1, 10000 games, early reject at 2000 and 4000)] [--candidate-tc TC] [--reference-tc TC (default 10+0.1 for both)] [--nodes N (fixed nodes per move, no clock)] [--exclude-workers HOSTS] [--include-training-hosts (let a training's host play)] [--comment TEXT (replaces the commit subject)]" >&2
+    echo "usage: $0 [--candidate ENGINE (default reference)] [--reference ENGINE (default stockfish)] [--candidate-net NET (default reference.nn)] [--reference-net NET (default nn-1a298aa575a0.nnue)] [--games COUNT (default 4000)] [--alpha VALUE (default 1e-300)] [--beta VALUE (default 1e-300)] [--elo0 ELO (default 0)] [--elo1 ELO (default 5)] [--gate (the Elo gate: logistic [0, 1.5], alpha = beta = 0.1, 10000 games, early reject at 2000 and 4000)] [--gate-neutral (for a simplification: logistic [-2.5, 0.5], alpha = beta = 0.1, 10000 games, the same early reject; says not worse or worse)] [--candidate-tc TC] [--reference-tc TC (default 10+0.1 for both)] [--nodes N (fixed nodes per move, no clock)] [--exclude-workers HOSTS] [--include-training-hosts (let a training's host play)] [--comment TEXT (replaces the commit subject)]" >&2
     exit 2
 fi
 if [[ -n "$NODES" && ( -n "$CANDIDATE_TC" || -n "$REFERENCE_TC" ) ]]; then
@@ -310,6 +327,13 @@ if [[ -z "$elo" || -z "$ci" || -z "$llr" || -z "$llr_bound" || -z "$los" || -z "
 fi
 
 verdict=$(awk -v llr="$llr" -v bound="$llr_bound" -v los="${los%\%}" -v keep="$KEEP_LOS" -v gate="$GATE" 'BEGIN {
+    if (gate == "neutral") {
+        if (llr + 0 >= bound + 0)          print "not worse (H1 accepted)"
+        else if (llr + 0 <= -(bound + 0)) print "worse (H0 accepted)"
+        else if (llr + 0 >= 0)            print "not worse at the cap (no bound reached; LLR >= 0)"
+        else                              print "worse at the cap (no bound reached; LLR < 0)"
+        exit
+    }
     if (llr + 0 >= bound + 0)       print "H1 accepted"
     else if (llr + 0 <= -(bound + 0)) print "H0 accepted"
     else if (los + 0 >= keep + 0)     print "inconclusive at the cap: kept (LOS >= " keep "%)"
@@ -319,6 +343,7 @@ verdict=$(awk -v llr="$llr" -v bound="$llr_bound" -v los="${los%\%}" -v keep="$K
 # Forge's early reject: sprt=rejected_at_2000 when elo + ci < 0 there.
 if [[ "$decision" == rejected_at_* ]]; then
     verdict="rejected early at ${decision#rejected_at_} games: elo + ci = $elo + $ci < 0"
+    [[ "$GATE" == neutral ]] && verdict="worse: $verdict"
 fi
 
 printf 'elo=%s ci=%s llr=%s/%s los=%s games=%s: %s\n' \

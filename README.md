@@ -319,8 +319,14 @@ The LLR uses the run's `--elo0`, `--elo1`, `--alpha` and `--beta` and
 stops the run when it reaches a bound.  `--reject-at 2000,4000` also stops it
 as rejected when, at those game counts, `elo + ci < 0`.
 `scripts/sprt_engine.sh --gate` runs Enyo's Elo gate this way: logistic
-[0, 1.5], alpha = beta = 0.1, 10000 games, `--reject-at 2000,4000`.  Without
-`--gate` its bounds are so wide that a run plays to its game cap.
+[0, 1.5], alpha = beta = 0.1, 10000 games, `--reject-at 2000,4000`.
+`--gate-neutral` is the rule for a simplification or neutral rewrite: logistic
+[-2.5, 0.5], alpha = beta = 0.1, 10000 games and the same early reject.  It
+says "not worse" (H1) or "worse" (H0, or rejected early); at the cap the sign
+of the LLR decides.  Simulated on Enyo-vs-Enyo pair rates, a change that is
+really -2.5 Elo is called not worse 11% of the time, -1 Elo 50%, 0 Elo 79%
+and +0.5 Elo 88%, in about 4800-5800 games on average.  Without a gate the
+bounds are so wide that a run plays to its game cap.
 
 ## Reports
 

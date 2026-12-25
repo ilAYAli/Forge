@@ -146,6 +146,15 @@ class SprtModelOptionTests(unittest.TestCase):
         self.assertEqual(("logistic", 1.5), (hypothesis["model"], hypothesis["elo1"]))
         self.assertNotIn("sprt-model", manifest["tasks"][0]["command"])
 
+    def test_the_neutral_gate_bounds_reach_the_run_and_the_wrapper(self) -> None:
+        _params, manifest = self.parameters(
+            "--elo0", "-2.5", "--elo1", "0.5", "--alpha", "0.1", "--beta", "0.1", "--sprt-model", "logistic")
+        hypothesis = manifest_metadata({**manifest, "kind": "sprt"})["sprt_hypothesis"]
+        self.assertEqual({"elo0": -2.5, "elo1": 0.5, "alpha": 0.1, "beta": 0.1, "model": "logistic"}, hypothesis)
+        self.assertIn("-2.5", str(manifest["tasks"][0]["command"]))
+        # A pair set a little above 0 Elo leans to "not worse".
+        self.assertGreater(sprt_llr.pentanomial_llr([12, 484, 4027, 456, 21], -2.5, 0.5, "logistic"), 0.0)
+
     def test_an_unknown_model_is_refused(self) -> None:
         with self.assertRaises(SystemExit):
             self.parameters("--sprt-model", "bayesian")

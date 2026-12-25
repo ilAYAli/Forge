@@ -139,6 +139,43 @@ class SprtEngineScriptTests(unittest.TestCase):
         self.assertIn("H0 accepted", output)
 
 
+    def test_the_neutral_gate_is_the_simplification_rule(self) -> None:
+        self.statuses(status("done", 5200, 0.3, 2.9, 58.0, llr=2.21, bound=2.2, decision="H1_accepted"))
+        sprt, calls, output = self.run_script("--gate-neutral")
+        self.assertEqual(("-2.5", "0.5", "0.1", "0.1", "10000", "logistic", "2000,4000"), (
+            self.option(sprt, "--elo0"), self.option(sprt, "--elo1"), self.option(sprt, "--alpha"),
+            self.option(sprt, "--beta"), self.option(sprt, "--games"), self.option(sprt, "--sprt-model"),
+            self.option(sprt, "--reject-at")))
+        self.assertNotIn("stop", [call[0] for call in calls])
+        self.assertIn("not worse (H1 accepted)", output)
+
+    def test_the_neutral_gate_says_worse_at_the_lower_bound(self) -> None:
+        self.statuses(status("done", 4800, -2.6, 3.0, 4.0, llr=-2.25, bound=2.2, decision="H0_accepted"))
+        _, _, output = self.run_script("--gate-neutral")
+        self.assertIn("worse (H0 accepted)", output)
+        self.assertNotIn("not worse", output)
+
+    def test_the_neutral_gate_decides_at_the_cap_by_the_sign_of_the_llr(self) -> None:
+        self.statuses(status("done", 10000, -0.6, 2.4, 31.0, llr=0.3, bound=2.2))
+        _, _, output = self.run_script("--gate-neutral")
+        self.assertIn("not worse at the cap (no bound reached; LLR >= 0)", output)
+        self.statuses(status("done", 10000, -1.4, 2.4, 13.0, llr=-0.4, bound=2.2))
+        _, _, output = self.run_script("--gate-neutral")
+        self.assertIn("worse at the cap (no bound reached; LLR < 0)", output)
+
+    def test_the_neutral_gate_keeps_the_early_reject(self) -> None:
+        self.statuses(status("done", 2004, -6.0, 5.0, 3.0, llr=-1.1, bound=2.2, decision="rejected_at_2000"))
+        _, _, output = self.run_script("--gate-neutral")
+        self.assertIn("worse: rejected early at 2000 games: elo + ci = -6.0 + 5.0 < 0", output)
+
+    def test_the_two_gates_exclude_each_other(self) -> None:
+        result = subprocess.run(
+            ["bash", str(ROOT / "scripts/sprt_engine.sh"), "--gate", "--gate-neutral"],
+            env=self.env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(2, result.returncode)
+        self.assertIn("exclude each other", result.stderr)
+
 class ExcludedWorkersTests(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
