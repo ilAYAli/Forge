@@ -126,7 +126,7 @@ class WorkerTrafficTests(unittest.TestCase):
         manifest = {"name": "r", "state_dir": str(self.root / "state"), "tasks": []}
         directory = tasks.worker_process_dir(manifest)
         directory.mkdir(parents=True)
-        for count, expected in ((0, 10.0), (6, 10.0), (60, 20.0), (150, 50.0), (400, 60.0)):
+        for count, expected in ((0, 10.0), (6, 10.0), (60, 60.0), (150, 120.0), (400, 120.0)):
             for n in range(count):
                 (directory / f"{n}.json").write_text("{}")
             self.assertEqual(tasks.run_heartbeat_interval_seconds(manifest), expected)
@@ -139,6 +139,37 @@ class WorkerTrafficTests(unittest.TestCase):
         for old_reply in ({}, None, {"interval_s": "x"}):
             self.assertEqual(tasks.next_heartbeat_interval(old_reply, 600), 10.0)
         self.assertGreater(core.WORKER_PROCESS_STALE_SECONDS, 2 * core.RUN_HEARTBEAT_MAX_INTERVAL_SECONDS)
+        self.assertEqual(tasks.next_heartbeat_interval({"interval_s": 120.0}, 600), 120.0)
+        # An idle process still asks for work every 30 s at most.
+        self.assertEqual(tasks.idle_poll_seconds({"interval_s": 120.0}, 600), 30.0)
+
+    def test_a_slow_hosts_beats_stay_inside_the_lease(self) -> None:
+        # The interval runs from a request's end: a slow request shortens the wait.
+        self.assertEqual(tasks.heartbeat_delay(120.0, 1.0, 600), 120.0)
+        self.assertEqual(tasks.heartbeat_delay(120.0, 150.0, 600), 50.0)
+        self.assertEqual(tasks.heartbeat_delay(120.0, 500.0, 600), core.HEARTBEAT_MIN_INTERVAL_SECONDS)
+        self.assertEqual(tasks.heartbeat_delay(120.0, 30.0, 0), 120.0)
+        for request in (0.0, 10.0, 60.0, 150.0):
+            delay = tasks.next_heartbeat_interval({"interval_s": 1e9}, 600)
+            self.assertLessEqual(tasks.heartbeat_delay(delay, request, 600) + request, 600 / 3)
+
+    def test_the_heartbeat_loop_counts_the_request_time(self) -> None:
+        manifest = {"name": "r", "log_dir": str(self.root), "state_dir": str(self.root / "s"), "tasks": []}
+        stop, waits = threading.Event(), []
+        clock = itertools.count(0, 45)  # the live-log check and the request: 90 s
+
+        def wait(seconds: float) -> bool:
+            waits.append(seconds)
+            return len(waits) > 3
+
+        stop.wait = wait  # type: ignore[method-assign]
+        with mock.patch.object(tasks, "heartbeat_on_coordinator", return_value={"interval_s": 120.0}), \
+                mock.patch.object(tasks.time, "monotonic", side_effect=lambda: float(next(clock))):
+            tasks.heartbeat_loop(
+                coordinator="c:/r/manifest.json", task_id="t", worker="w", worker_id="w#1", claim_id="c",
+                local_manifest=manifest, local_task={"id": "t", "index": 0}, lease_seconds=600, stop=stop,
+                cancel=threading.Event(), interval=120.0)
+        self.assertEqual(waits[1:], [110.0, 110.0, 110.0])
 
     def test_the_live_log_is_sent_only_when_it_changed(self) -> None:
         manifest = {"name": "r", "log_dir": str(self.root), "state_dir": str(self.root / "s"), "tasks": []}

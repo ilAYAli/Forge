@@ -57,10 +57,15 @@ HEARTBEAT_DEFAULT_INTERVAL_SECONDS = 10.0
 # Every request from a worker is an SSH login and a Python start on the
 # coordinator, which may be training a net: the more processes a run has, the
 # less often each one reports, so that their number does not set the load.
-RUN_HEARTBEATS_PER_SECOND = 3.0
-RUN_HEARTBEAT_MAX_INTERVAL_SECONDS = 60.0
-# A process is stale after missing two of the longest intervals.
-WORKER_PROCESS_STALE_SECONDS = 150.0
+# A process's claim and its release are signs of life too, so a run's
+# heartbeats need not come often: 1 a second for the whole run (it was 3).
+RUN_HEARTBEATS_PER_SECOND = 1.0
+RUN_HEARTBEAT_MAX_INTERVAL_SECONDS = 120.0
+# An idle process asks for work at least this often, however long the interval.
+IDLE_POLL_MAX_SECONDS = 30.0
+# A process is stale after missing two of the longest intervals, plus a slow
+# host's request time.
+WORKER_PROCESS_STALE_SECONDS = 2 * RUN_HEARTBEAT_MAX_INTERVAL_SECONDS + 60.0
 # A task sends its log while it runs only after this long; its result brings the log anyway.
 LIVE_LOG_AFTER_SECONDS = 60.0
 # Files up to this many bytes together go to the coordinator in one request.

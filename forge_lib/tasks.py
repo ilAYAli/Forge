@@ -1710,7 +1710,8 @@ def idle_poll_seconds(response: Any, lease_seconds: int) -> float:
     """How long a process without a task waits before it asks again."""
     if not isinstance(response, dict) or "interval_s" not in response:
         return WORK_IDLE_POLL_SECONDS
-    return max(WORK_IDLE_POLL_SECONDS, next_heartbeat_interval(response, lease_seconds) / 2)
+    return max(WORK_IDLE_POLL_SECONDS,
+               min(IDLE_POLL_MAX_SECONDS, next_heartbeat_interval(response, lease_seconds) / 2))
 
 
 def cmd_claim(args: argparse.Namespace) -> int:
@@ -1943,6 +1944,19 @@ def run_heartbeat_interval_seconds(manifest: dict[str, Any]) -> float:
                max(HEARTBEAT_DEFAULT_INTERVAL_SECONDS, processes / RUN_HEARTBEATS_PER_SECOND))
 
 
+def heartbeat_delay(interval: float, request_seconds: float, lease_seconds: int) -> float:
+    """The wait before the next heartbeat, so that beats stay inside the lease.
+
+    The interval runs from the end of a request, and on a slow host a request
+    can take tens of seconds: the time from one beat's start to the next must
+    stay within a third of the lease, or the claim would look stale.
+    """
+    if lease_seconds <= 0:
+        return interval
+    room = lease_seconds / 3 - max(0.0, request_seconds)
+    return max(HEARTBEAT_MIN_INTERVAL_SECONDS, min(interval, room))
+
+
 def next_heartbeat_interval(response: Any, lease_seconds: int) -> float:
     """The interval the coordinator asked for, always well inside the lease."""
     interval = heartbeat_interval_seconds(lease_seconds)
@@ -2002,6 +2016,7 @@ def heartbeat_loop(
     # The task's start was just reported. Processes that start together spread out.
     delay = interval * random.uniform(0.5, 1.0)
     while not stop.wait(delay):
+        request_started = time.monotonic()
         try:
             sync_live_log()
             response = heartbeat_on_coordinator(
@@ -2020,7 +2035,7 @@ def heartbeat_loop(
                 cancel.set()
         except Exception as exc:
             print(f"{task_id}: heartbeat failed: {exc}", file=sys.stderr)
-        delay = interval
+        delay = heartbeat_delay(interval, time.monotonic() - request_started, lease_seconds)
 
 def check_coordinator_cli(coordinator: str) -> None:
     result = run_coordinator_cli(coordinator, ["version", "--json"])
