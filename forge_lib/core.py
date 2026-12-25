@@ -221,8 +221,8 @@ def clean_manifest_text(value: str | None, *, label: str) -> str | None:
         raise SystemExit(f"--comment is {len(text)} characters; the maximum is {COMMENT_MAX}")
     return text
 
-def manifest_metadata(manifest: dict[str, Any]) -> dict[str, str]:
-    metadata: dict[str, str] = {}
+def manifest_metadata(manifest: dict[str, Any]) -> dict[str, Any]:
+    metadata: dict[str, Any] = {}
     kind = clean_manifest_text(manifest.get("kind"), label="kind")
     description = clean_manifest_text(manifest.get("description"), label="description")
     comment = clean_manifest_text(manifest.get("comment"), label="comment")
@@ -232,6 +232,12 @@ def manifest_metadata(manifest: dict[str, Any]) -> dict[str, str]:
         metadata["description"] = description
     if comment:
         metadata["comment"] = comment
+    if kind and kind.lower() == "sprt":
+        from .sprt_llr import hypothesis_from_parameters
+
+        template = manifest.get("template")
+        parameters = template.get("parameters") if isinstance(template, dict) else None
+        metadata["sprt_hypothesis"] = hypothesis_from_parameters(parameters)
     return metadata
 
 def task_display_label(manifest: dict[str, Any], task: dict[str, Any]) -> str:

@@ -11443,10 +11443,12 @@ console.log(JSON.stringify(orderDashboardRuns([
             graph = payload["progress_graph"]
             self.assertEqual(4, graph["x_total"])
             series = {item["name"]: item["points"] for item in graph["series"]}
-            self.assertEqual(
-                [{"x": 0.0, "y": 0.0}, {"x": 2.0, "y": 0.1}, {"x": 4.0, "y": 0.0}],
-                series["llr"],
-            )
+            # One LLR of the pooled pairs at each point, not the shards' LLRs added up.
+            from forge_lib.sprt_llr import pentanomial_llr
+
+            self.assertEqual([0.0, 2.0, 4.0], [point["x"] for point in series["llr"]])
+            for point, pairs in zip(series["llr"][1:], ([0, 0, 1, 0, 0], [1, 0, 1, 0, 0])):
+                self.assertAlmostEqual(pentanomial_llr(pairs, 0.0, 5.0), point["y"])
             self.assertNotIn("elo", series)
             self.assertEqual([{"label": "sprt", "count": 2, "command": "true"}], payload["commands"])
             self.assertEqual([1, 1, 2], payload["sprt"]["wdl"])
