@@ -3760,6 +3760,9 @@ def append_deploy_options(command: list[str], args: argparse.Namespace, *, coord
         command.extend(["--jobs", str(args.jobs)])
     if int(getattr(args, "task_attempts", 2)) != 2:
         command.extend(["--task-attempts", str(args.task_attempts)])
+    if getattr(args, "excluded_hosts", None):
+        # The coordinator's start records them in the run (excluded-hosts.json).
+        command.extend(["--excluded-hosts", ",".join(args.excluded_hosts)])
     command.extend(["--coordinator-host", str(getattr(args, "coordinator_host", None) or coordinator_host)])
     command.extend(["--remote-timeout-seconds", str(args.remote_timeout_seconds)])
     if getattr(args, "notify_command", None):
@@ -4534,10 +4537,11 @@ def apply_hold_to_active_run(host: str, *, force: bool, lease_seconds: int, labe
             ))
         return returncode
     _, manifest_path, workers_path = materialized_run_paths(run_dir_for_name(run_name), label=run_name)
-    if host in run_excluded_hosts(manifest_path.parent):
+    utilization = run_host_utilization(workers_path, host)
+    if utilization is None and host in run_excluded_hosts(manifest_path.parent):
+        # Never added back; a host in the run still follows its limits.
         print(f"{label}: {host} is excluded from {run_name} (--exclude-workers)")
         return 0
-    utilization = run_host_utilization(workers_path, host)
     if utilization is None and not add_missing:
         print(f"{label}: {host} is not in {run_name}")
         return 0
@@ -4766,6 +4770,10 @@ def cmd_worker_set(args: argparse.Namespace) -> int:
             )
         host = worker_host(set_worker)
         desired_slots = worker_record_slots(set_worker)
+        if desired_slots > 0 and host in run_excluded_hosts(manifest_path.parent):
+            # Naming the run and the host is a deliberate choice: it ends the exclusion.
+            unexclude_host(manifest_path.parent, host)
+            print(f"worker set: {run_name} {host} is no longer excluded")
         current_payload = read_json(workers_path)
         current_slots = worker_slots_for_host(current_payload, host)
         next_payload = set_worker_payload_slots(current_payload, set_worker)

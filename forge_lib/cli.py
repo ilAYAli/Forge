@@ -321,6 +321,10 @@ def cmd_del_or_worker(args: argparse.Namespace) -> int:
     return cmd_del(args)
 
 
+def excluded_hosts_arg(text: str) -> list[str]:
+    return sorted({host.strip() for host in text.split(",") if host.strip()})
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = ForgeArgumentParser(
         description=(
@@ -1008,6 +1012,7 @@ def build_parser() -> argparse.ArgumentParser:
     deploy.add_argument("--replace", action="store_true", help="Delete and recreate an existing run.")
     deploy.add_argument("--retry-failed", action="store_true", help="Allow failed tasks to be claimed again.")
     deploy.add_argument("--task-attempts", type=int, default=2, help="Total attempts per task before final failure.")
+    deploy.add_argument("--excluded-hosts", type=excluded_hosts_arg, default=[], help="Hosts left out by --exclude-workers (comma-separated); they never join the run.")
     deploy.add_argument("--coordinator-host", help="Coordinator hostname workers should SSH back to.")
     deploy.add_argument("--remote-timeout-seconds", type=float, default=1800.0, help="Timeout for remote setup/work commands.")
     deploy.add_argument(
@@ -1052,6 +1057,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_job.add_argument("--replace", action="store_true", help="Delete and recreate an existing run.")
     run_job.add_argument("--retry-failed", action="store_true", help="Allow failed tasks to be claimed again.")
     run_job.add_argument("--task-attempts", type=int, default=2, help="Total attempts per task before final failure.")
+    run_job.add_argument("--excluded-hosts", type=excluded_hosts_arg, default=[], help="Hosts left out by --exclude-workers (comma-separated); they never join the run.")
     run_job.add_argument("--coordinator-host", help="Coordinator hostname workers should SSH back to.")
     run_job.add_argument("--remote-timeout-seconds", type=float, default=1800.0, help="Timeout for remote setup/work commands.")
     run_job.add_argument("--wait", action="store_true", help="Wait for completion after launching workers.")

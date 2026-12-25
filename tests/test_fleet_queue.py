@@ -200,6 +200,24 @@ class DeferredHostTests(FleetTestCase):
         self.assertEqual(1, len(lines))
         self.assertIn("pwa-wrk", lines[0])
 
+    def test_an_excluded_host_in_the_run_still_follows_a_new_limit(self) -> None:
+        workers.record_excluded_hosts(self.manifest.parent, ["pwa-wrk"])  # e.g. added by hand
+        workers.write_json(self.manifest, {"name": "sprt-enyo", "tasks": []})
+        with mock.patch.object(workers, "materialized_run_paths",
+                               return_value=(self.manifest.parent, self.manifest, self.manifest.parent / "workers.json")), \
+                mock.patch.object(workers.subprocess, "run", return_value=mock.Mock(returncode=0)) as run, \
+                contextlib.redirect_stdout(io.StringIO()):
+            workers.apply_hold_to_active_run("pwa-wrk", force=True, lease_seconds=60, label="worker set",
+                                             add_missing=False, run_name="sprt-enyo")
+        self.assertEqual(["worker", "set", "pwa-wrk:100%", "sprt-enyo"], run.call_args.args[0][2:6])
+
+    def test_naming_the_run_and_host_ends_the_exclusion(self) -> None:
+        workers.record_excluded_hosts(self.manifest.parent, ["pwa-hak", "pwa-llm"])
+        workers.unexclude_host(self.manifest.parent, "pwa-hak")
+        self.assertEqual({"pwa-llm"}, workers.run_excluded_hosts(self.manifest.parent))
+        workers.unexclude_host(self.manifest.parent, "pwa-llm")
+        self.assertFalse((self.manifest.parent / workers.EXCLUDED_HOSTS_NAME).exists())
+
 class TasksFieldTests(unittest.TestCase):
     def test_skipped_tasks_are_not_shown_as_played(self) -> None:
         stopped = {"tasks": 5000, "counts": {"done": 4223}, "stop": {"reason": "aggregate_sprt_decision", "skipped_tasks": 3196}}

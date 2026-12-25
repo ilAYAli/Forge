@@ -6191,6 +6191,14 @@ def record_excluded_hosts(run_dir: Path, hosts: list[str]) -> None:
         write_json(run_dir / EXCLUDED_HOSTS_NAME, {"schema": SCHEMA, "run": run_dir.name, "hosts": sorted(excluded)})
 
 
+def unexclude_host(run_dir: Path, host: str) -> None:
+    excluded = run_excluded_hosts(run_dir) - {host}
+    if excluded:
+        write_json(run_dir / EXCLUDED_HOSTS_NAME, {"schema": SCHEMA, "run": run_dir.name, "hosts": sorted(excluded)})
+    else:
+        (run_dir / EXCLUDED_HOSTS_NAME).unlink(missing_ok=True)
+
+
 def task_thread_cost(hardware: dict[str, Any] | None, task: dict[str, Any] | None) -> int | None:
     """Hardware threads one task takes on this host: a timed engine thread needs a whole core."""
     if not hardware or not isinstance(task, dict):

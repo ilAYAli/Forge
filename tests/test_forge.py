@@ -8434,6 +8434,49 @@ console.log(JSON.stringify(orderDashboardRuns([
             payload = json.loads((runs / ".web-state.json").read_text(encoding="utf-8"))
             self.assertIn("queued-new", payload["seen_runs"])
 
+    def test_excluded_hosts_survive_the_handover_to_the_coordinator(self) -> None:
+        """forge sprt on the Mac hands over to 'forge start' on the coordinator."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            runs = root / "runs"
+            active_run = self.write_retry_run(runs, "active", failed=None)
+            forge.claim_task(forge.load_manifest(active_run / "manifest.json"), worker="worker-a",
+                             profile=None, lease_seconds=600, retry_failed=False)
+            manifest = root / "template.json"
+            manifest.write_text(json.dumps({
+                "schema": "forge.task.v1",
+                "name": "queued-new",
+                "work_dir": str(root),
+                "tasks": [{"id": "task_0000", "index": 0, "command": "true", "outputs": []}],
+            }), encoding="utf-8")
+            handed_over: list[list[str]] = []
+
+            # The Mac side: the command sent to the coordinator.
+            mac_args = forge.build_parser().parse_args(["start", str(manifest), "--workers", "worker-a"])
+            mac_args.excluded_hosts = ["pwa-hak", "pwa-llm"]
+            with (
+                mock.patch("forge_lib.workers.copy_file_to_coordinator", return_value=str(manifest)),
+                mock.patch("forge_lib.workers.coordinator_workers_arg", return_value="worker-a"),
+                mock.patch("forge_lib.workers.remove_coordinator_temp_files"),
+                mock.patch("forge_lib.workers.remember_run_for_web"),
+                mock.patch("forge_lib.workers.run_launch_on_coordinator",
+                           side_effect=lambda command, _runs: handed_over.append(command) or 0),
+            ):
+                self.assertEqual(0, forge.workers.start_on_coordinator(mac_args, "pwa-llm:/runs"))
+            self.assertIn("--excluded-hosts", handed_over[0])
+
+            # The coordinator side: that command, run there, records them in the run.
+            with (
+                self.patch_runs_dir(runs),
+                mock.patch.dict(os.environ, {"FORGE_NOTIFY_COMMAND": ""}),
+                mock.patch("forge_lib.workers.configured_coordinator_runs", return_value=None),
+                mock.patch("forge_lib.workers.start_queue_monitor", return_value=4242),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                coordinator_args = forge.build_parser().parse_args(handed_over[0])
+                self.assertEqual(0, forge.cmd_run_job(coordinator_args))
+            self.assertEqual({"pwa-hak", "pwa-llm"}, forge.run_excluded_hosts(runs / "queued-new"))
+
     def test_concurrent_deploys_admit_only_one_run(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
