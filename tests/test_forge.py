@@ -4460,6 +4460,38 @@ console.log(JSON.stringify(orderDashboardRuns([
             self.assertEqual(str(workers), captured["args"].workers)
             self.assertEqual("run: id=demo-input.dat-10\n", stdout.getvalue())
 
+    def test_run_template_passes_excluded_hosts_to_the_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            template_path = self.write_test_template(root)
+            config = root / "config.yml"
+            config.write_text("", encoding="utf-8")
+            workers = root / "workers.json"
+            forge.write_json(workers, {
+                "schema": "forge.workers.v1",
+                "workers": [{"host": "worker-a", "slots": 2}, {"host": "worker-b", "slots": 2}],
+            })
+            captured = {}
+
+            def fake_run_job(args):
+                captured["args"] = args
+                return 0
+
+            with (
+                mock.patch.dict(os.environ, {"FORGE_CONFIG": str(config), "FORGE_NOTIFY_COMMAND": ""}, clear=False),
+                mock.patch("forge_lib.workers.cmd_run_job", side_effect=fake_run_job),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                rc = forge.cmd_template_run(argparse.Namespace(
+                    template=str(template_path),
+                    template_args=["--item", "/tmp/input.dat", "--total", "10",
+                                   "--workers", str(workers), "--exclude-workers", "worker-b, worker-c"],
+                ))
+
+            self.assertEqual(0, rc)
+            self.assertEqual(["worker-b", "worker-c"], captured["args"].excluded_hosts)
+
     def test_run_template_immediately_prints_explicit_run_id(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

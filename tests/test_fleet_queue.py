@@ -171,6 +171,35 @@ class DeferredHostTests(FleetTestCase):
         self.assertEqual(["pwa-hak"], list(workers.read_deferred_hosts(self.manifest.parent)))
 
 
+    def test_an_excluded_host_never_joins(self) -> None:
+        workers.record_excluded_hosts(self.manifest.parent, ["pwa-llm"])
+        workers.record_excluded_hosts(self.manifest.parent, ["pwa-mbp"])
+        self.assertEqual({"pwa-llm", "pwa-mbp"}, workers.run_excluded_hosts(self.manifest.parent))
+        workers.write_json(self.manifest, {"name": "sprt-enyo", "tasks": []})
+        with mock.patch.object(workers, "materialized_run_paths",
+                               return_value=(self.manifest.parent, self.manifest, self.manifest.parent / "workers.json")), \
+                mock.patch.object(workers, "load_workers", return_value=[{"host": "pwa-llm"}, {"host": "pwa-mbp"}]), \
+                mock.patch.object(workers, "default_workers_path", return_value=Path("workers.json")), \
+                mock.patch.object(workers.subprocess, "run") as run, \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            for host in ("pwa-llm", "pwa-mbp"):
+                self.assertEqual(0, workers.apply_hold_to_active_run(
+                    host, force=False, lease_seconds=60, label="wait", add_missing=True, run_name="sprt-enyo"))
+        run.assert_not_called()
+        self.assertIn("pwa-llm is excluded from sprt-enyo", out.getvalue())
+        self.assertEqual(["pwa-wrk", "pwa-5090"], self.hosts())
+        self.assertEqual({}, workers.read_deferred_hosts(self.manifest.parent))
+
+    def test_an_excluded_host_is_not_shown_as_limited(self) -> None:
+        workers.record_excluded_hosts(self.manifest.parent, ["pwa-llm"])
+        held = {"pwa-llm": {"limit": "4", "reason": "taken by train"}, "pwa-wrk": {"limit": "0"}}
+        with mock.patch("forge_lib.holds.active_holds", return_value=held), \
+                mock.patch("forge_lib.capacity.read_cached_hardware", return_value=None), \
+                mock.patch("forge_lib.cloud.problem_texts", return_value=[]):
+            lines = status.run_limit_lines({"manifest": str(self.manifest)})
+        self.assertEqual(1, len(lines))
+        self.assertIn("pwa-wrk", lines[0])
+
 class TasksFieldTests(unittest.TestCase):
     def test_skipped_tasks_are_not_shown_as_played(self) -> None:
         stopped = {"tasks": 5000, "counts": {"done": 4223}, "stop": {"reason": "aggregate_sprt_decision", "skipped_tasks": 3196}}

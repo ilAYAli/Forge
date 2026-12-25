@@ -2107,5 +2107,10 @@ def cmd_template_run(args: argparse.Namespace) -> int:
             no_color=run_options.no_color,
             verbose=run_options.verbose,
             command_label="run",
+            excluded_hosts=sorted(
+                host.strip()
+                for host in str(getattr(run_options, "exclude_workers", None) or "").split(",")
+                if host.strip()
+            ),
         )
         return cmd_run_job(start_args)

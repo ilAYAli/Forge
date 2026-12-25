@@ -2826,6 +2826,8 @@ def run_deploy(args: argparse.Namespace) -> int:
                 attach_existing=attach_existing,
             )
         manifest = load_manifest(manifest_path)
+        if getattr(args, "excluded_hosts", None):
+            record_excluded_hosts(run_dir, args.excluded_hosts)
         takes_hosts = manifest_takes_hosts(manifest) and not attach_existing
         taken_hosts = taken_host_limits(
             manifest, worker_records_from_payload(read_json(workers_path), label=str(workers_path), allow_empty=True),
@@ -4133,6 +4135,7 @@ def run_local_job(args: argparse.Namespace) -> int:
         newline_between=args.newline_between,
         queue_foreground=should_wait,
         command_label=label,
+        excluded_hosts=getattr(args, "excluded_hosts", None),
         # Always start a detached completion owner before the first worker.
         # A foreground --wait remains attached for output/verification, while
         # this safety monitor survives terminal or launcher death.
@@ -4531,6 +4534,9 @@ def apply_hold_to_active_run(host: str, *, force: bool, lease_seconds: int, labe
             ))
         return returncode
     _, manifest_path, workers_path = materialized_run_paths(run_dir_for_name(run_name), label=run_name)
+    if host in run_excluded_hosts(manifest_path.parent):
+        print(f"{label}: {host} is excluded from {run_name} (--exclude-workers)")
+        return 0
     utilization = run_host_utilization(workers_path, host)
     if utilization is None and not add_missing:
         print(f"{label}: {host} is not in {run_name}")

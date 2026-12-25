@@ -6139,12 +6139,15 @@ def run_limit_lines(summary: dict[str, Any]) -> list[str]:
     except (OSError, ValueError, SystemExit):
         return cloud_lines
     by_host = {str(record.get("host")): record for record in records}
+    excluded = run_excluded_hosts(Path(str(manifest)).parent)
     task = next(
         (record["capacity"].get("task") for record in records if isinstance(record.get("capacity"), dict)),
         None,
     )
     lines = []
     for host, hold in sorted(holds.items()):
+        if host in excluded:
+            continue  # excluded from the run, not limited
         record = by_host.get(host, {})
         slots = configured_worker_slots(record) if record else 0
         capacity = record.get("capacity") if isinstance(record.get("capacity"), dict) else {}
@@ -6167,6 +6170,26 @@ def run_limit_lines(summary: dict[str, Any]) -> list[str]:
             detail += f"; a task needs {per_task} thread{'' if per_task == 1 else 's'}"
         lines.append(f"limited: {host} {slots}" + (f" of {full}" if full is not None else "") + f" ({detail})")
     return lines + cloud_lines
+
+# Hosts a run was started without by --exclude-workers: no lifted limit, no
+# freed host and no host-wide ``worker set`` ever adds them to the run.
+EXCLUDED_HOSTS_NAME = "excluded-hosts.json"
+
+
+def run_excluded_hosts(run_dir: Path) -> set[str]:
+    try:
+        hosts = read_json(run_dir / EXCLUDED_HOSTS_NAME).get("hosts")
+    except (AttributeError, OSError, SystemExit, ValueError):
+        return set()
+    return {str(host) for host in hosts} if isinstance(hosts, list) else set()
+
+
+def record_excluded_hosts(run_dir: Path, hosts: list[str]) -> None:
+    """Add ``hosts`` to the run's excluded hosts (a resume keeps the earlier ones)."""
+    excluded = run_excluded_hosts(run_dir) | {str(host) for host in hosts if str(host)}
+    if excluded:
+        write_json(run_dir / EXCLUDED_HOSTS_NAME, {"schema": SCHEMA, "run": run_dir.name, "hosts": sorted(excluded)})
+
 
 def task_thread_cost(hardware: dict[str, Any] | None, task: dict[str, Any] | None) -> int | None:
     """Hardware threads one task takes on this host: a timed engine thread needs a whole core."""
