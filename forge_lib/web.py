@@ -2896,7 +2896,9 @@ _HTML = r"""<!DOCTYPE html>
     window.addEventListener('blur', () => { selectionGesture = false; });
     refresh();
     if (showInactiveRuns) loadHistory(0);
-    setInterval(refresh, 5000);
+    // A hidden tab asks for nothing; it catches up when it is shown again.
+    setInterval(() => { if (!document.hidden) refresh(); }, 5000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
   </script>
 </body>
 </html>"""
@@ -3078,7 +3080,10 @@ def _favicon_bytes() -> bytes | None:
     except OSError:
         return None
 
-_STATUS_CACHE_SECONDS = 3.0
+# One status for all open pages: each refresh is a `forge status` of every
+# run on the coordinator, which may be training a net.  An action on the page
+# (stop, resume, ...) clears the cache, so it still shows at once.
+_STATUS_CACHE_SECONDS = 10.0
 _STATUS_CACHE_LOCK = threading.Lock()
 _STATUS_CACHE: dict[str, Any] | None = None
 _STATUS_CACHE_EPOCH = 0.0
@@ -3939,6 +3944,7 @@ def _api_status() -> bytes:
                 _STATUS_CACHE = copy.deepcopy(cached)
                 _STATUS_CACHE_EPOCH = now
                 _STATUS_CACHE_ERROR = None
+            cache_epoch = now  # just made: no second refresh right after it
             error = None
         except Exception as exc:
             error = str(exc)

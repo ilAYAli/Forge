@@ -2258,7 +2258,7 @@ console.log(JSON.stringify(orderDashboardRuns([
             web._STATUS_REFRESHING = False
         try:
             with (
-                mock.patch("forge_lib.web.time.time", return_value=10.0),
+                mock.patch("forge_lib.web.time.time", return_value=20.0),
                 mock.patch("forge_lib.web._start_status_refresh") as start_refresh,
             ):
                 payload = json.loads(web._api_status().decode())
