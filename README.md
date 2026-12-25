@@ -150,10 +150,15 @@ forge start manifest.json --workers workers.json --replace
 ```
 
 `start` materializes `runs/<run>/manifest.json` and `workers.json`, syncs inputs,
-checks prerequisites, launches workers, and optionally waits/merges. Forge runs
-one fleet run at a time; additional runs wait in FIFO order and are shown in
-status/web. Dead queue monitors are restarted when a new run is queued or the
-coordinator web server starts.
+checks prerequisites, launches workers, and optionally waits/merges. Fleet runs
+never share a host: timed games must not compete. A new fleet run starts at
+once on its hosts that no live fleet run uses, and its wait monitor adds each
+of its other hosts (kept in `runs/<run>/deferred-hosts.json`) when it is free.
+A run waits only when all its hosts are in use, or behind an earlier queued
+run that shares a host; queued runs are shown in status/web. A run whose
+hosts are unknown waits for every other fleet run, as before. Dead queue
+monitors are restarted when a new run is queued or the coordinator web server
+starts.
 
 A run whose template takes its hosts (`"take_hosts": true`, for a run pinned to
 chosen hosts such as a training on one GPU host) does not wait in that queue.

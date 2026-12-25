@@ -8361,7 +8361,7 @@ console.log(JSON.stringify(orderDashboardRuns([
                 with contextlib.redirect_stdout(stdout):
                     rc = forge.cmd_run_job(argparse.Namespace(
                         manifest=str(manifest),
-                        workers="worker-b",
+                        workers="worker-a",
                         jobs=1,
                         run=None,
                         resume=False,
@@ -8483,7 +8483,7 @@ console.log(JSON.stringify(orderDashboardRuns([
                 first_manifest = forge.load_manifest(runs / "first" / "manifest.json")
                 self.assertTrue(forge.launch_request_path(first_manifest).exists())
 
-                second = threading.Thread(target=deploy, args=("second", deploy_args(write_template("second"), "worker-b")))
+                second = threading.Thread(target=deploy, args=("second", deploy_args(write_template("second"), "worker-a")))
                 second.start()
                 second.join(5)
                 self.assertFalse(second.is_alive())
@@ -8740,7 +8740,7 @@ console.log(JSON.stringify(orderDashboardRuns([
                 with contextlib.redirect_stdout(stdout):
                     rc = forge.cmd_run_job(argparse.Namespace(
                         manifest=str(manifest),
-                        workers="worker-b",
+                        workers="worker-a",
                         jobs=1,
                         run=None,
                         resume=False,
@@ -8830,7 +8830,7 @@ console.log(JSON.stringify(orderDashboardRuns([
                 stdout = io.StringIO()
                 with contextlib.redirect_stdout(stdout):
                     rc = forge.cmd_deploy(argparse.Namespace(
-                        workers="worker-b:2",
+                        workers="worker-a:2",
                         worker_defaults=None,
                         worker_snapshot_payload=None,
                         preserve_workers_snapshot=False,
@@ -8888,7 +8888,7 @@ console.log(JSON.stringify(orderDashboardRuns([
                 with contextlib.redirect_stdout(stdout):
                     rc = forge.cmd_run_job(argparse.Namespace(
                         manifest=str(manifest),
-                        workers="worker-b",
+                        workers="worker-a",
                         jobs=1,
                         run=None,
                         resume=False,
@@ -9927,6 +9927,7 @@ console.log(JSON.stringify(orderDashboardRuns([
                 self.assertEqual(["worker", "set", "pwa-mbp:100%", "sprt-x", "--no-notify"], run.call_args.args[0][2:])
                 self.assertEqual({}, __import__("forge_lib.holds", fromlist=["x"]).active_holds())
                 # Holding a host that is not in the run must not add it.
+                forge.write_json(run_dir / "workers.json", {"schema": "forge.workers.v1", "workers": []})
                 run.reset_mock()
                 hold = forge.build_parser().parse_args(["worker", "set", "pwa-mbp:0"])
                 self.assertEqual(0, hold.func(hold))

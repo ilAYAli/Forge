@@ -2407,6 +2407,19 @@ def sprt_decision_fields(summary: dict[str, Any]) -> list[str]:
         return []
     return [f"sprt={side}_accepted"]
 
+def tasks_fields(summary: dict[str, Any]) -> list[str]:
+    """``tasks=done/total``; after an SPRT stop the skipped tasks count apart.
+
+    A stop at 2054 games skips the tasks never played: they are done for the
+    run, but counting them made ``tasks=4223/5000`` look like progress.
+    """
+    done = int(summary["counts"]["done"])
+    stop = summary.get("stop")
+    skipped = int(stop.get("skipped_tasks") or 0) if isinstance(stop, dict) else 0
+    if skipped <= 0:
+        return [f"tasks={done}/{summary['tasks']}"]
+    return [f"tasks={max(0, done - skipped)}/{summary['tasks']}", f"skipped={skipped}"]
+
 def run_display_fields(summary: dict[str, Any]) -> list[str]:
     counts = summary["counts"]
     progress = run_progress_fields(summary)
@@ -2426,7 +2439,7 @@ def run_display_fields(summary: dict[str, Any]) -> list[str]:
         *ordered,
         *sprt_decision_fields(summary),
         *remaining,
-        f"tasks={counts['done']}/{summary['tasks']}",
+        *tasks_fields(summary),
     ]
     if speedup := run_speedup_field(summary):
         fields.append(speedup)
@@ -2997,6 +3010,12 @@ def finalize_sprt_aggregate_decision(
         release_claim(manifest, task)
         skipped += 1
         changed = True
+    if skipped:
+        # The status line counts played tasks; skipped ones are not progress.
+        stop = read_state_json(stop_request_path(manifest))
+        if isinstance(stop, dict):
+            stop["skipped_tasks"] = int(stop.get("skipped_tasks") or 0) + skipped
+            write_json(stop_request_path(manifest), stop)
     return {
         "changed": changed,
         "skipped": skipped,
@@ -6304,6 +6323,7 @@ def _cmd_wait(args: argparse.Namespace) -> int:
     notify_command = getattr(args, "notify_command", None) or default_notify_command()
     last_line = ""
     limit_follower: Any = None
+    deferred_follower: Any = None
     worker_redeploy_at: dict[str, float] = {}
     worker_redeploy_history: dict[str, list[float]] = {}
     worker_redeploy_given_up: set[str] = set()
@@ -6488,16 +6508,20 @@ def _cmd_wait(args: argparse.Namespace) -> int:
         if counts["done"] == total:
             return finish("run_done", "ok", 0, manifest)
         try:
-            from .workers import LimitFollower
+            from .workers import DeferredHostFollower, LimitFollower
 
             if limit_follower is None:
                 limit_follower = LimitFollower(manifest_path.parent.name, lease_seconds=args.lease_seconds)
-            limit_follower.follow(can_launch=(
+            if deferred_follower is None:
+                deferred_follower = DeferredHostFollower(manifest_path.parent.name, lease_seconds=args.lease_seconds)
+            can_launch = (
                 counts["pending"] > 0
                 and not run_queue_requested(summary)
                 and not stop_requested(manifest)
                 and not worker_deploy_launching(summary)
-            ))
+            )
+            limit_follower.follow(can_launch=can_launch)
+            deferred_follower.follow(can_launch=can_launch)
         except Exception as exc:  # a broken holds file must not stop the run
             print(f"wait: hold expiry failed: {exc}", file=sys.stderr)
         active = counts["running"] + counts["claimed"] + counts["stale"]

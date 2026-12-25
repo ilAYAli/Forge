@@ -2029,6 +2029,163 @@ def queue_blockers_for_run(
             blockers.append(summary)
     return blockers
 
+# Hosts a fleet run starts without because another fleet run plays on
+# them; the run's wait monitor adds each one when it is free.
+DEFERRED_HOSTS_NAME = "deferred-hosts.json"
+DEFERRED_HOSTS_CHECK_SECONDS = 60.0
+
+
+def fleet_hosts_in_use(summaries: list[dict[str, Any]], *, exclude: str) -> dict[str, str] | None:
+    """Each host a live fleet run other than ``exclude`` plays on, with that run.
+
+    None when a live fleet run's hosts are unknown: then any host may be in use.
+    """
+    used: dict[str, str] = {}
+    for summary in summaries:
+        name = str(summary.get("run") or "")
+        if name == exclude or summary_takes_hosts(summary) or not run_blocks_queue(summary):
+            continue
+        hosts = summary_hosts(summary)
+        if not hosts:
+            return None
+        for host in sorted(hosts):
+            used.setdefault(host, name)
+    return used
+
+
+def fleet_launch_plan(
+    run_name: str,
+    summaries: list[dict[str, Any]],
+    *,
+    hosts: set[str] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """The runs ``run_name`` waits for, and the hosts it starts without.
+
+    A fleet run never shares a host with another live fleet run (timed games
+    must not compete).  It starts at once on its hosts that no live fleet run
+    uses and gets the others when they are free; it waits only when all its
+    hosts are in use, or behind an earlier queued run that shares a host.
+    Unknown hosts keep the old rule: every fleet run waits for every other.
+    """
+    target = next((summary for summary in summaries if str(summary.get("run")) == run_name), None)
+    if hosts is None and summary_takes_hosts(target or {}):
+        return queue_blockers_for_run(run_name, summaries), {}
+    blockers = queue_blockers_for_run(run_name, summaries, takes_hosts=False, hosts=hosts)
+    if not blockers:
+        return [], {}
+    target_hosts = set(hosts) if hosts is not None else (summary_hosts(target) if target else set())
+    if not target_hosts:
+        return blockers, {}
+    in_use = fleet_hosts_in_use(summaries, exclude=run_name)
+    if in_use is None:
+        return blockers, {}
+    waiting = [
+        summary for summary in blockers
+        if not run_blocks_queue(summary)
+        and (not summary_hosts(summary) or summary_hosts(summary) & target_hosts)
+    ]
+    busy = {host: in_use[host] for host in sorted(target_hosts) if host in in_use}
+    if waiting or set(busy) == target_hosts:
+        playing = [summary for summary in blockers if run_blocks_queue(summary) and summary_hosts(summary) & target_hosts]
+        return [*waiting, *playing], {}
+    return [], busy
+
+
+def deferred_hosts_path(run_dir: Path) -> Path:
+    return run_dir / DEFERRED_HOSTS_NAME
+
+
+def read_deferred_hosts(run_dir: Path) -> dict[str, dict[str, Any]]:
+    try:
+        hosts = read_json(deferred_hosts_path(run_dir)).get("hosts")
+    except (AttributeError, OSError, SystemExit, ValueError):
+        return {}
+    if not isinstance(hosts, dict):
+        return {}
+    return {str(host): record for host, record in hosts.items() if isinstance(record, dict)}
+
+
+def write_deferred_hosts(run_dir: Path, hosts: dict[str, dict[str, Any]]) -> None:
+    path = deferred_hosts_path(run_dir)
+    if not hosts:
+        path.unlink(missing_ok=True)
+        return
+    write_json(path, {"schema": SCHEMA, "run": run_dir.name, "hosts": hosts})
+
+
+def defer_run_hosts(run_dir: Path, busy: dict[str, str], *, label: str) -> None:
+    """Take ``busy``'s hosts out of the run's workers snapshot until they are free."""
+    workers_path = run_dir / RUN_WORKERS_NAME
+    payload = read_json(workers_path)
+    keep: list[Any] = []
+    deferred = read_deferred_hosts(run_dir)
+    for record in payload.get("workers") or []:
+        if isinstance(record, dict) and worker_host(record) in busy:
+            deferred[worker_host(record)] = record
+        else:
+            keep.append(record)
+    write_deferred_hosts(run_dir, deferred)
+    write_json(workers_path, {**payload, "workers": keep})
+    users: dict[str, list[str]] = {}
+    for host, other in busy.items():
+        users.setdefault(other, []).append(host)
+    what = "; ".join(f"{', '.join(hosts)} (in use by {other})" for other, hosts in sorted(users.items()))
+    print(f"{label}: {run_dir.name} starts without {what}; it adds them when they are free", flush=True)
+
+
+def reserve_fleet_host(run_name: str, record: dict[str, Any], *, lease_seconds: int) -> bool:
+    """Put ``record``'s host in a fleet run's snapshot unless another fleet run plays there.
+
+    Checked and written under the scheduler lock, so two runs never both
+    get a host that was freed.  A host in use is deferred instead.
+    """
+    host = worker_host(record)
+    run_dir = run_dir_for_name(run_name)
+    with scheduler_lock():
+        in_use = fleet_hosts_in_use(load_live_run_summaries(lease_seconds=lease_seconds), exclude=run_name)
+        if in_use is None or host in in_use:
+            deferred = read_deferred_hosts(run_dir)
+            deferred.setdefault(host, record)
+            write_deferred_hosts(run_dir, deferred)
+            return False
+        workers_path = run_dir / RUN_WORKERS_NAME
+        try:
+            payload = read_json(workers_path)
+        except (OSError, SystemExit, ValueError):
+            payload = workers_payload_from_records([])
+        records = [item for item in payload.get("workers") or [] if not (isinstance(item, dict) and worker_host(item) == host)]
+        write_json(workers_path, {**payload, "workers": [*records, record]})
+        deferred = read_deferred_hosts(run_dir)
+        if deferred.pop(host, None) is not None:
+            write_deferred_hosts(run_dir, deferred)
+    return True
+
+
+class DeferredHostFollower:
+    """Adds a fleet run's deferred hosts when no other fleet run plays on them."""
+
+    def __init__(self, run_name: str, *, lease_seconds: int) -> None:
+        self.run_name = run_name
+        self.lease_seconds = lease_seconds
+        self.next_check = 0.0
+
+    def follow(self, *, can_launch: bool, now: float | None = None) -> None:
+        now = time.time() if now is None else now
+        if not can_launch or now < self.next_check:
+            return
+        self.next_check = now + DEFERRED_HOSTS_CHECK_SECONDS
+        run_dir = run_dir_for_name(self.run_name)
+        for host, record in sorted(read_deferred_hosts(run_dir).items()):
+            if not reserve_fleet_host(self.run_name, record, lease_seconds=self.lease_seconds):
+                continue
+            utilization = str(record.get("utilization") or DEFAULT_UTILIZATION)
+            print(f"wait: {host} is free; adding it to {self.run_name}", flush=True)
+            subprocess.run(
+                [sys.executable, str(script_path()), "worker", "set", f"{host}:{utilization}", self.run_name, "--no-notify"],
+                stdin=subprocess.DEVNULL, check=False,
+            )
+
+
 def take_run_hosts(run_name: str, limits: dict[str, str], *, lease_seconds: int, label: str) -> None:
     """Hold each host at its limit for every other run, and make the active ones follow now.
 
@@ -2256,10 +2413,12 @@ def run_queue_launcher(payload: dict[str, Any]) -> int:
             if not run_queue_requested(target):
                 print(f"queue: {run_name} is no longer queued", flush=True)
                 return 1 if fail_if_unqueued else 0
-            blockers = queue_blockers_for_run(run_name, summaries)
+            blockers, busy = fleet_launch_plan(run_name, summaries)
             blocker_names = [str(summary.get("run") or "") for summary in blockers]
             if not blockers:
                 manifest_path = run_manifest_path(run_name)
+                if busy:
+                    defer_run_hosts(manifest_path.parent, busy, label="queue")
                 manifest = load_manifest(manifest_path)
                 write_launch_request(run_dir=manifest_path.parent, manifest=manifest, reason="queue")
                 break
@@ -2673,6 +2832,14 @@ def run_deploy(args: argparse.Namespace) -> int:
         ) if takes_hosts else {}
         if takes_hosts:
             blockers = queue_blockers_for_run(run_name, summaries, takes_hosts=True, hosts=set(taken_hosts))
+        elif not attach_existing and blockers:
+            fleet_hosts = {
+                worker_host(record)
+                for record in worker_records_from_payload(read_json(workers_path), label=str(workers_path), allow_empty=True)
+            }
+            blockers, busy = fleet_launch_plan(run_name, summaries, hosts=fleet_hosts)
+            if busy and not blockers:
+                defer_run_hosts(run_dir, busy, label=label)
         command = queue_resume_command(args, run_name)
         queued = bool(blockers)
         if queued:
@@ -4374,10 +4541,20 @@ def apply_hold_to_active_run(host: str, *, force: bool, lease_seconds: int, labe
     if utilization is None:
         # A hold at 0 removed the host from the run, or the run started
         # during the hold: give it back if it is one of the pool's hosts.
-        if host not in {worker_host(record) for record in load_workers(default_workers_path())}:
+        pool = {worker_host(record): record for record in load_workers(default_workers_path())}
+        if host not in pool:
             print(f"{label}: {host} is not in {run_name}")
             return 0
         utilization = DEFAULT_UTILIZATION
+        try:
+            takes = manifest_takes_hosts(read_json(manifest_path))
+        except (OSError, SystemExit, ValueError):
+            takes = False
+        if not takes and not reserve_fleet_host(
+            run_name, {**pool[host], "utilization": utilization}, lease_seconds=lease_seconds,
+        ):
+            print(f"{label}: another run plays on {host}; {run_name} adds it when it is free", flush=True)
+            return 0
     command = [
         sys.executable, str(script_path()), "worker", "set", f"{host}:{utilization}", run_name, "--no-notify",
     ]
