@@ -26,6 +26,7 @@ from .status import (
     format_status_values,
     parse_timestamp_epoch,
 )
+from .sprt_hosts import apply_correction
 from .tasks import parse_coordinator, shell_join
 
 _ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
@@ -137,6 +138,7 @@ _HTML = r"""<!DOCTYPE html>
     .run-comment { color: var(--warn); }
     .run-state { font-weight: 700; }
     .run-state.stopped-early { color: var(--warn); }
+    .run-state.corrected { color: var(--warn); cursor: help; text-decoration: underline dotted; }
     .run-fields { color: var(--text); }
     .games-current { color: var(--yel); font-weight: 600; }
     .elo-pos { color: var(--grn); font-weight: 600; }
@@ -2440,7 +2442,12 @@ _HTML = r"""<!DOCTYPE html>
       const timing = runTiming(r);
       const etaCompletion = isCurrent && etaSeconds != null ? fmtRunEta(etaSeconds) : '';
       const stoppedEarly = runStoppedEarly(r, pending, fail, display);
-      const stateField = stoppedEarly ? '<span class="run-state stopped-early">stopped</span>' : '';
+      const correction = r.correction && r.correction.kind ? r.correction : null;
+      // A recounted or invalid SPRT result: marked, the reason on hover.
+      const correctionField = correction
+        ? `<span class="run-state corrected" title="${attrEsc(correction.title || '')}">${correction.kind === 'invalid' ? 'invalid' : 'recounted'}</span>`
+        : '';
+      const stateField = (stoppedEarly ? '<span class="run-state stopped-early">stopped</span>' : '') + correctionField;
       const stateLabel = state === 'current' ? 'active' : state === 'done' ? 'completed' : state;
 
       const actions = [];
@@ -2947,6 +2954,7 @@ _SPRT_REPORT_HTML = r"""<!DOCTYPE html>
     td { cursor:text; }
     tbody tr:hover { background:var(--bg3); } tbody tr:last-child td { border-bottom:0; }
     td.pos { color:var(--grn); font-weight:600; } td.neg { color:var(--red); font-weight:600; }
+    td.corrected { cursor:help; } td.corrected::after { content:"*"; color:var(--dim); }
     .empty { color:var(--dim); padding:18px; text-align:center; }
     @media(max-width:700px) { main { padding:8px; } input { width:155px; }
       form { gap:7px; } th,td { padding:5px 8px; } }
@@ -3001,7 +3009,10 @@ _SPRT_REPORT_HTML = r"""<!DOCTYPE html>
       document.querySelector('thead').innerHTML='<tr>'+columns.map(c=>`<th class="${numeric.has(c)?'num':''}" data-column="${esc(c)}">${esc(label(c))}</th>`).join('')+'</tr>';
       document.querySelector('tbody').innerHTML=rows.length ? rows.map(row=>'<tr>'+columns.map(c=>{
         const n=typeof row[c]==='number', score=c==='elo' ? (row[c]>0?' pos':row[c]<0?' neg':'') : '';
-        return `<td class="${n?'num':''}${score}">${esc(valueText(c,row[c]))}</td>`;
+        // A result recounted without some hosts: marked, the reason on hover.
+        const corrected=c==='elo' && row.correction ? ' corrected' : '';
+        const title=corrected ? ` title="${esc(row.correction).replace(/"/g,'&quot;')}"` : '';
+        return `<td class="${n?'num':''}${score}${corrected}"${title}>${esc(valueText(c,row[c]))}</td>`;
       }).join('')+'</tr>').join('') : `<tr><td class="empty" colspan="${columns.length||1}">no matching results</td></tr>`;
       document.querySelectorAll('th').forEach(th=>th.onclick=()=>{
         const column=th.dataset.column;
@@ -3775,6 +3786,7 @@ def _empty_status_payload(*, loading: bool, error: str | None) -> dict[str, Any]
 
 _WEB_API_RUN_FIELDS = {
     "commands",
+    "correction",
     "limits",
     "comment",
     "completed_at",
@@ -3811,6 +3823,11 @@ def _compact_web_graph(graph: Any, limit: int = _WEB_GRAPH_POINTS) -> Any:
 
 
 def _compact_web_api_run(run: dict[str, Any]) -> dict[str, Any]:
+    try:
+        # Snapshots of finished runs show the correction recorded now.
+        run = apply_correction(run)
+    except Exception:
+        pass
     compact = {
         key: value
         for key, value in run.items()

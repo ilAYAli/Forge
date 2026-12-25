@@ -13,6 +13,7 @@ from .templates import *
 from .shell import *
 from .spsa import *
 from .reports import *
+from .sprt_hosts import cmd_recount
 from .speed import add_speed_parsers
 from .gate import add_gate_parser
 
@@ -51,6 +52,7 @@ COMMON_COMMANDS = [
     "worker",
     "status",
     "report",
+    "recount",
     "update",
     "template",
 ]
@@ -552,6 +554,22 @@ def build_parser() -> argparse.ArgumentParser:
     report.add_argument("--limit", type=int, default=20)
     report.add_argument("--json", action="store_true")
     report.set_defaults(func=cmd_report)
+
+    recount_parser = sub.add_parser(
+        "recount",
+        help="Show a finished SPRT run's score by host; recount it without hosts, or mark it invalid.",
+        description="Without options: each host's score, how far it lies from the others and its time "
+        "losses, from the game logs. --without recounts the result without the named hosts and "
+        "--invalid hides it from the score ranking; both keep the recorded numbers and need --reason, "
+        "which status, history and the score page show. --clear takes the correction back.",
+    )
+    recount_parser.add_argument("run", help="Run name or run directory.")
+    recount_parser.add_argument("--without", metavar="HOSTS", help="Comma-separated hosts whose games are left out.")
+    recount_parser.add_argument("--invalid", action="store_true", help="Mark the result invalid.")
+    recount_parser.add_argument("--clear", action="store_true", help="Remove the recount or invalid mark.")
+    recount_parser.add_argument("--reason", help="Why; shown with the corrected result.")
+    recount_parser.add_argument("--json", action="store_true")
+    recount_parser.set_defaults(func=cmd_recount)
 
     plan = sub.add_parser(
         "plan",

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .engine_names import hash_name, with_versions
+from .sprt_hosts import correction_from_row, correction_title
 from .status import SPRT_DB_PATH
 
 
@@ -113,11 +114,20 @@ def sprt_score_report(
     # Filters on the result itself, before a row is turned around.
     where: list[str] = []
     params: list[Any] = []
-    if min_games:
-        where.append("games >= ?")
-        params.append(min_games)
     connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     table_columns = {row[1] for row in connection.execute("PRAGMA table_info(sprt)")}
+    # A result recounted without some hosts (forge recount) is ranked by its
+    # recount; the recorded numbers stay in their columns.
+    has_recount = "recount" in table_columns
+
+    def recounted(column: str) -> str:
+        if not has_recount:
+            return column
+        return f"(CASE WHEN recount IS NOT NULL THEN json_extract(recount, '$.{column}') ELSE {column} END)"
+
+    if min_games:
+        where.append(f"{recounted('games')} >= ?")
+        params.append(min_games)
     has_tc = "tc" in table_columns
     has_ci = "ci" in table_columns
     has_threads = "threads" in table_columns
@@ -174,7 +184,8 @@ def sprt_score_report(
     if show_run:
         columns.append("run")
     tc_column = "tc" if has_tc else "NULL AS tc"
-    ci_column = "ci" if has_ci else "NULL AS ci"
+    ci_column = f"{recounted('ci')} AS ci" if has_ci else "NULL AS ci"
+    recount_column = "recount" if has_recount else "NULL AS recount"
     threads_column = "threads" if has_threads else "NULL AS threads"
     # A result whose candidate net is the reference net (nn-1a298 played as
     # the candidate against an Enyo net) is turned around: names swapped and
@@ -184,14 +195,16 @@ def sprt_score_report(
     # before threads were (August 2026) played the template's 1 thread.
     query = f"""
         WITH result AS (
-            SELECT id, date, run, games, {tc_column}, {threads_column}, elo, {ci_column}, engine, reference_engine,
-                   candidate_net, reference_net,
+            SELECT id, date, run, {recounted('games')} AS games, {tc_column}, {threads_column},
+                   {recounted('elo')} AS elo, {ci_column}, engine, reference_engine,
+                   candidate_net, reference_net, {recount_column}, elo AS recorded_elo,
+                   {"ci" if has_ci else "NULL"} AS recorded_ci, games AS recorded_games,
                    (NOT COALESCE({flip_reference_sql}, 0)
                     AND COALESCE({flip_candidate_sql}, 0)) AS flipped
             FROM sprt
             WHERE {result_predicate}
         ), side AS (
-            SELECT id, date, run, games, tc, threads, flipped, ci,
+            SELECT id, date, run, games, tc, threads, flipped, ci, recount, recorded_elo, recorded_ci, recorded_games,
                    CASE WHEN flipped THEN -elo ELSE elo END AS elo,
                    CASE WHEN flipped THEN reference_engine ELSE engine END AS engine,
                    CASE WHEN flipped THEN engine ELSE reference_engine END AS reference_engine,
@@ -201,7 +214,7 @@ def sprt_score_report(
         )
         SELECT ROW_NUMBER() OVER (ORDER BY elo DESC) AS rank,
                elo, ci, engine AS candidate, candidate_net, reference_engine AS reference, reference_net,
-               tc, threads, games, date, run
+               tc, threads, games, date, run, recount, recorded_elo, recorded_ci, recorded_games
         FROM (
             SELECT *, ROW_NUMBER() OVER (
                 PARTITION BY {SPRT_GROUPS[group_by]}, tc, COALESCE(threads, 1)
@@ -222,6 +235,12 @@ def sprt_score_report(
     finally:
         connection.close()
     for row in rows:
+        recount_json = row.pop("recount", None)
+        recorded = {"elo": row.pop("recorded_elo", None), "ci": row.pop("recorded_ci", None),
+                    "games": row.pop("recorded_games", None)}
+        correction = correction_from_row(recorded["elo"], recorded["ci"], recorded["games"], recount_json, None)
+        if correction:
+            row["correction"] = correction_title(correction)
         for side in ("candidate", "reference"):
             if row[side]:
                 row[side] = with_versions(row[side])
@@ -256,12 +275,23 @@ def report_text(payload: dict[str, Any]) -> str:
             return f"{value:.1f}"
         return str(value)
 
-    values = [[text_value(row.get(column)) for column in columns] for row in rows if isinstance(row, dict)]
+    def row_values(row: dict[str, Any]) -> list[str]:
+        # A recounted result is marked '*'; the notes below the table say why.
+        return [
+            text_value(row.get(column)) + ("*" if column == "elo" and row.get("correction") else "")
+            for column in columns
+        ]
+
+    values = [row_values(row) for row in rows if isinstance(row, dict)]
     widths = [max([len(column), *(len(row[index]) for row in values)]) for index, column in enumerate(columns)]
     line = "  ".join(column.ljust(widths[index]) for index, column in enumerate(columns))
     rule = "  ".join("-" * width for width in widths)
     body = ["  ".join(value.ljust(widths[index]) for index, value in enumerate(row)) for row in values]
-    return "\n".join([line, rule, *body])
+    notes = [
+        f"* {row.get('run')}: {row['correction']}"
+        for row in rows if isinstance(row, dict) and row.get("correction")
+    ]
+    return "\n".join([line, rule, *body, *([""] + notes if notes else [])])
 
 
 def cmd_report(args: argparse.Namespace) -> int:

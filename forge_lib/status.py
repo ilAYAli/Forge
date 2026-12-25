@@ -2094,7 +2094,9 @@ def run_status_payload(summary: dict[str, Any]) -> dict[str, Any]:
     if isinstance(summary.get("status_payload"), dict):
         return summary["status_payload"]
     counts = summary["counts"]
-    fields = run_display_fields(summary)
+    # The recorded result line; apply_correction below marks any correction
+    # and keeps this line, so a cleared correction can be taken back.
+    fields = run_display_fields(summary, corrected=False)
     active_summary = active_worker_summary(summary)
     active_fields = active_section_fields(summary)
     manifest_payload = summary.get("manifest_payload")
@@ -2193,6 +2195,13 @@ def run_status_payload(summary: dict[str, Any]) -> dict[str, Any]:
         commands = run_command_groups(manifest_payload)
         if commands:
             payload["commands"] = commands
+    if summary_is_sprt(summary):
+        from . import sprt_hosts
+
+        try:
+            payload = sprt_hosts.apply_correction(payload)
+        except Exception:  # a display aid: never let it break status
+            pass
     return payload
 
 def run_title(summary: dict[str, Any]) -> str:
@@ -2420,7 +2429,7 @@ def tasks_fields(summary: dict[str, Any]) -> list[str]:
         return [f"tasks={done}/{summary['tasks']}"]
     return [f"tasks={max(0, done - skipped)}/{summary['tasks']}", f"skipped={skipped}"]
 
-def run_display_fields(summary: dict[str, Any]) -> list[str]:
+def run_display_fields(summary: dict[str, Any], *, corrected: bool = True) -> list[str]:
     counts = summary["counts"]
     progress = run_progress_fields(summary)
     eta = [field for field in progress if is_eta_field(field)]
@@ -2447,7 +2456,25 @@ def run_display_fields(summary: dict[str, Any]) -> list[str]:
         fields.append(f"fail={counts['fail']}")
     if counts["stale"]:
         fields.append(f"stale={counts['stale']}")
+    if summary_is_sprt(summary):
+        fields = sprt_result_check_fields(summary, fields, corrected=corrected)
     return [*fields, *eta]
+
+def sprt_result_check_fields(summary: dict[str, Any], fields: list[str], *, corrected: bool = True) -> list[str]:
+    """An SPRT result line with its host warning and, if ``corrected``, its recorded correction."""
+    from . import sprt_hosts
+
+    try:
+        if corrected:
+            correction = sprt_hosts.sprt_corrections().get(str(summary.get("run") or ""))
+            fields = sprt_hosts.corrected_fields(fields, correction)
+        manifest = summary.get("manifest")
+        if isinstance(manifest, str) and manifest:
+            if warning := sprt_hosts.stored_warning_field(Path(manifest).parent):
+                fields = [*fields, warning]
+    except Exception:  # a display aid: never let it break status
+        pass
+    return fields
 
 def section_progress_fields(summary: dict[str, Any]) -> list[str]:
     return split_eta_last(summary_progress_fields(summary))
@@ -6806,6 +6833,15 @@ def run_completion_event_payload(
     if completed_epoch is not None:
         summary["completed_epoch"] = completed_epoch
         summary["completed_at"] = format_epoch_timestamp(completed_epoch)
+    if event == "run_done" and summary_is_sprt(summary):
+        # Per-host scores and time losses from the game logs, once: the
+        # result line warns when one host is far off the others.
+        try:
+            from .sprt_hosts import write_host_check
+
+            write_host_check(manifest_path.parent)
+        except Exception as exc:
+            print(f"{manifest_path.parent.name}: host check failed: {exc}", file=sys.stderr)
     status_payload = run_status_payload(summary)
     display = status_payload.get("display")
     commands = status_payload.get("commands")
@@ -6924,8 +6960,12 @@ SPRT_DB_RESULT_COLUMNS = {
     # configuration, not the engine as shipped, so the ranking leaves it out.
     "candidate_options": "TEXT",
     # Why a result cannot be trusted (NULL when it can); the ranking leaves
-    # it out but the row stays as history.
+    # it out but the row stays as history. `forge recount --invalid` sets it.
     "suspect": "TEXT",
+    # The result recounted without named hosts (JSON, see forge_lib/sprt_hosts.py);
+    # the ranking, status and history show it, marked, in place of the
+    # original numbers, which stay as recorded.
+    "recount": "TEXT",
 }
 
 def sprt_date_text(completed_at: Any) -> str:

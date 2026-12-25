@@ -353,6 +353,27 @@ The same report is available at `/reports/sprt` when `forge web` is running.
 Its filters and tables load separately from status, so reports do not add work
 to the normal status refresh loop. `FORGE_SPRT_DB` overrides the database path.
 
+### Results by host
+
+When an SPRT run finishes, Forge scores each host from the game logs. If one
+host's score lies more than 3 standard errors from the other hosts, or a host
+lost games on time, the result line gets a `warn=` field. The farthest host is
+set aside before the rest are compared, so one bad host does not get the
+others flagged too.
+
+```sh
+forge recount RUN                                        # score, sd off and time losses per host
+forge recount RUN --without pwa-rce --reason "throttled" # recount without these hosts
+forge recount RUN --invalid --reason "wrong book"        # leave it out of the ranking
+forge recount RUN --clear                                # undo either one
+```
+
+A correction is kept in the run's row of the SPRT database, and the recorded
+numbers stay as they were. The score page ranks a recount marked `*`. Status
+and history show the run as `recounted` or `invalid`, with the reason on hover.
+A recount needs the run's game logs, so it cannot be made once the run is
+deleted.
+
 ## Stop And Resume
 
 ```sh
