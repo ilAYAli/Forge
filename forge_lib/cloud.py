@@ -548,6 +548,20 @@ def recent_cost() -> dict[str, Any] | None:
             "runs": sorted(rows.values(), key=lambda row: row["started"], reverse=True)}
 
 
+def run_usd_per_hour() -> dict[str, float]:
+    """What each run's machines cost per hour now; a run with an unknown price is left out."""
+    runs: dict[str, float] = {}
+    unknown = set()
+    for item in cost_records():
+        if item["live"]:
+            name = str(item.get("run") or "")
+            if item.get("usd_hour") is None:
+                unknown.add(name)
+            else:
+                runs[name] = runs.get(name, 0.0) + float(item["usd_hour"])
+    return {name: usd for name, usd in runs.items() if name not in unknown}
+
+
 def run_cloud_until() -> dict[str, float | None]:
     """The runs with cloud machines now, and when the last of those ends; None: with the run."""
     runs: dict[str, float | None] = {}

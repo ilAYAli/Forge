@@ -1403,6 +1403,32 @@ def summary_kind(summary: dict[str, Any]) -> str:
     return str(manifest.get("kind") or "").lower() if isinstance(manifest, dict) else ""
 
 
+RATE_MIN_ITERATIONS = 20
+RATE_MIN_SECONDS = 180
+
+
+def recent_iteration_rate(history: Path, done: float) -> float | None:
+    """Iterations per second over the latest stretch long enough to tell.
+
+    Results arrive in bursts, so the gaps between single ones, which the run's
+    own average is made of, let the ETA jump by half.
+    """
+    try:
+        lines = history.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    now = epoch()
+    for line in reversed(lines):
+        try:
+            point = json.loads(line)
+            seconds, iterations = now - float(point["epoch"]), done - float(point["x"])
+        except (ValueError, KeyError, TypeError):
+            continue
+        if seconds >= RATE_MIN_SECONDS and iterations >= RATE_MIN_ITERATIONS:
+            return iterations / seconds
+    return None
+
+
 def spsa_summary_progress(summary: dict[str, Any]) -> str:
     if summary_kind(summary) != "spsa":
         return ""
@@ -1432,11 +1458,10 @@ def spsa_summary_progress(summary: dict[str, Any]) -> str:
     parts = [f"iterations={done}/{total}"]
 
     iteration_seconds = state.get("iteration_seconds_ema")
-    rate = (
-        1.0 / float(iteration_seconds)
-        if isinstance(iteration_seconds, (int, float)) and iteration_seconds > 0
-        else None
-    )
+    rate = recent_iteration_rate(state_path.parent / "state" / "progress-history.jsonl",
+                                 (int(state.get("k", start)) - start) / tickets)
+    if rate is None and isinstance(iteration_seconds, (int, float)) and iteration_seconds > 0:
+        rate = 1.0 / float(iteration_seconds)
     if rate is None:
         rates = active_task_rates(summary)
         rate = min(rates) if rates else None

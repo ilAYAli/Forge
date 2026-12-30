@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from .cloud import BILL_SECONDS, cloud_pools, read_bill, recent_cost, refresh_bill, run_cloud_until, run_cost_texts, run_cost_usd
+from .cloud import BILL_SECONDS, cloud_pools, read_bill, recent_cost, refresh_bill, run_cloud_until, run_cost_texts, run_cost_usd, run_usd_per_hour
 from .core import *
 from .engine_names import with_versions
 from .reports import (
@@ -2324,7 +2324,7 @@ _HTML = r"""<!DOCTYPE html>
 
     function awsCostHtml(cost) {
       const day = epoch => new Date(epoch * 1000).toLocaleDateString('en-GB', {day: 'numeric', month: 'short'});
-      const usd = value => `${Number(value).toFixed(2)}$`;
+      const usd = value => `${dollars(value)}$`;
       const row = (when, name, value) => `<div class="cost-row"><span class="cost-when">${esc(when)}</span>`
         + `<span class="cost-run">${esc(name)}</span><span class="cost-usd">${esc(value)}</span></div>`;
       const shown = cost.runs.slice(0, 20), rest = cost.runs.slice(20);
@@ -2348,10 +2348,22 @@ _HTML = r"""<!DOCTYPE html>
       return new Date(epoch * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', hour12: false});
     }
 
-    function runCostHtml(r) {
+    // toFixed alone rounds 0.35 down: it is stored as a little less.
+    function dollars(value) {
+      return (Math.round(Number(value) * 10 + 1e-6) / 10).toFixed(1);
+    }
+
+    // While machines run: what the whole run will cost at this price and ETA.
+    function runCostHtml(r, etaSeconds = null, now = Date.now() / 1000) {
       const usd = Number(r.cloud_usd);
+      let whole = '';
+      if (r.cloud_until != null && r.cloud_usd_hour != null && etaSeconds != null) {
+        const until = Number(r.cloud_until);
+        const left = until ? Math.min(etaSeconds, Math.max(0, until - now)) : etaSeconds;
+        whole = `/~${dollars(usd + Number(r.cloud_usd_hour) * left / 3600)}`;
+      }
       if (r.cloud_usd == null || !Number.isFinite(usd)) return '';
-      return `<span class="run-time-separator">·</span><span class="run-completion" title="AWS: ${attrEsc(r.cloud_cost || '')} (estimate, without VAT)">(${usd.toFixed(2)}$)</span>${cloudUntilHtml(r)}`;
+      return `<span class="run-time-separator">·</span><span class="run-completion" title="${whole ? 'AWS cost now / whole run at this speed: ' : 'AWS: '}${attrEsc(r.cloud_cost || '')} (without VAT)">(${dollars(usd)}${whole}$)</span>${cloudUntilHtml(r)}`;
     }
 
     // A launch that failed is news, unlike a host limit: shown without opening the list.
@@ -2530,7 +2542,7 @@ _HTML = r"""<!DOCTYPE html>
           <span class="run-name">${esc(r.run)}</span>
           <span class="run-timing"><span class="run-start" title="${attrEsc(timing.title)}">${esc(timing.when)}</span>
           <span class="run-time-separator">·</span><span class="run-elapsed" title="elapsed">${esc(timing.elapsed)}</span>
-          ${etaCompletion ? `<span class="run-time-separator">·</span><span class="run-completion" title="estimated completion" data-etas="${etaSeconds}">${esc(etaCompletion)}</span>` : ''}${runCostHtml(r)}</span>
+          ${etaCompletion ? `<span class="run-time-separator">·</span><span class="run-completion" title="estimated completion" data-etas="${etaSeconds}">${esc(etaCompletion)}</span>` : ''}${runCostHtml(r, isCurrent ? etaSeconds : null)}</span>
           <span class="run-spacer"></span>
           <div class="run-actions">${actionsMenu}</div>
           <span class="badge ${state}">${stateLabel}</span>
@@ -3902,6 +3914,7 @@ def _compact_web_api_run(run: dict[str, Any]) -> dict[str, Any]:
         ends = run_cloud_until()
         if name in ends:
             compact["cloud_until"] = ends[name] or 0  # 0: with the run
+            compact["cloud_usd_hour"] = run_usd_per_hour().get(name)
     if isinstance(compact.get("comment"), str):
         compact["comment"] = with_versions(compact["comment"])
     if "progress_graph" in compact:

@@ -307,9 +307,13 @@ class CostTests(unittest.TestCase):
         node = shutil.which("node")
         if node:
             shown = subprocess.run([node, "-e", "const attrEsc=String,esc=String,fmtEta=String;" + script
-                                    + "console.log(runCostHtml({cloud_usd:0.254,cloud_cost:'x'})+'|'+runCostHtml({}))"],
+                                    + "console.log(runCostHtml({cloud_usd:0.35,cloud_cost:'x'})+'|'+runCostHtml({})"
+                                    + "+'|'+runCostHtml({cloud_usd:1,cloud_usd_hour:3,cloud_until:0},7200,0)"
+                                    + "+'|'+runCostHtml({cloud_usd:1,cloud_usd_hour:3,cloud_until:1800},7200,0))"],
                                    capture_output=True, text=True, check=True).stdout
-            self.assertIn("(0.25$)</span>|", shown)
+            self.assertIn("(0.4$)</span>|", shown)
+            self.assertIn("(1.0/~7.0$)", shown)
+            self.assertIn("(1.0/~2.5$)", shown)
 
     def test_a_machine_aws_took_back_stops_costing(self) -> None:
         self.record({"SpotPriceHistory": [{"SpotPrice": "0.5"}]})
@@ -331,6 +335,17 @@ class CostTests(unittest.TestCase):
         self.assertEqual({"r": self.clock[0] + 3600}, cloud.run_cloud_until())
         cloud.end_costs(self.pool, [self.instance.id])
         self.assertEqual({}, cloud.run_cloud_until())
+
+    def test_a_tunings_speed_is_taken_over_twenty_iterations(self) -> None:
+        from forge_lib import status
+
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "history.jsonl"
+        self.assertIsNone(status.recent_iteration_rate(path, 50))
+        # One iteration a minute at home, then AWS: ten a minute.
+        points = [(600 * 6 - 60 * i, 40 - i) for i in range(40, 0, -1)] + [(3600 + 60 * i, 40 + 10 * i) for i in range(5)]
+        path.write_text("".join(json.dumps({"epoch": t, "x": x}) + "\n" for t, x in points))
+        with mock.patch.object(status, "epoch", return_value=3840 + 6):
+            self.assertAlmostEqual(10 / 60, status.recent_iteration_rate(path, 81), places=2)
 
     def test_recent_cost_leaves_out_machines_older_than_four_weeks(self) -> None:
         self.assertIsNone(cloud.recent_cost())
