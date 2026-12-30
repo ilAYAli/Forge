@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from .cloud import run_cost_texts, run_cost_usd
 from .core import *
 from .engine_names import with_versions
 from .reports import (
@@ -2308,6 +2309,12 @@ _HTML = r"""<!DOCTYPE html>
       return hosts.length ? `<div class="group-row" onclick="selectElementText(this)">${hosts.join(', ')}</div>` : '';
     }
 
+    function runCostHtml(r) {
+      const usd = Number(r.cloud_usd);
+      if (r.cloud_usd == null || !Number.isFinite(usd)) return '';
+      return ` <span class="run-completion" title="AWS: ${attrEsc(r.cloud_cost || '')} (estimate, without VAT)">(${usd.toFixed(2)}$)</span>`;
+    }
+
     // A launch that failed is news, unlike a host limit: shown without opening the list.
     function cloudProblems(limits) {
       return (limits || []).filter(text => String(text).includes('(cloud launch'))
@@ -2484,7 +2491,7 @@ _HTML = r"""<!DOCTYPE html>
           <span class="run-name">${esc(r.run)}</span>
           <span class="run-timing"><span class="run-start" title="${attrEsc(timing.title)}">${esc(timing.when)}</span>
           <span class="run-time-separator">·</span><span class="run-elapsed" title="elapsed">${esc(timing.elapsed)}</span>
-          ${etaCompletion ? `<span class="run-time-separator">·</span><span class="run-completion" title="estimated completion" data-etas="${etaSeconds}">${esc(etaCompletion)}</span>` : ''}</span>
+          ${etaCompletion ? `<span class="run-time-separator">·</span><span class="run-completion" title="estimated completion" data-etas="${etaSeconds}">${esc(etaCompletion)}</span>` : ''}${runCostHtml(r)}</span>
           <span class="run-spacer"></span>
           <div class="run-actions">${actionsMenu}</div>
           <span class="badge ${state}">${stateLabel}</span>
@@ -2530,12 +2537,6 @@ _HTML = r"""<!DOCTYPE html>
         sections.push(makeSection(r.run, 'workers',
           `inactive processes: <b>${inactiveWorkers.length}</b>`, 'dim',
           renderWorkerProcesses(inactiveWorkers), false
-        ));
-      }
-
-      if (r.cloud_cost) {
-        sections.push(makeSection(r.run, 'cloud', `aws: <b>${esc(r.cloud_cost)}</b>`, 'yel',
-          '<div class="group-row">Estimated from the price when each machine started, without VAT.</div>', false
         ));
       }
 
@@ -3803,7 +3804,6 @@ def _empty_status_payload(*, loading: bool, error: str | None) -> dict[str, Any]
 _WEB_API_RUN_FIELDS = {
     "commands",
     "correction",
-    "cloud_cost",
     "limits",
     "comment",
     "completed_at",
@@ -3850,6 +3850,10 @@ def _compact_web_api_run(run: dict[str, Any]) -> dict[str, Any]:
         for key, value in run.items()
         if key in _WEB_API_RUN_FIELDS
     }
+    name = str(run.get("run") or "")
+    # Read now, not from the snapshot: a machine can outlive its run a little.
+    if (cost := run_cost_texts().get(name)) is not None:
+        compact["cloud_cost"], compact["cloud_usd"] = cost, run_cost_usd().get(name)
     if isinstance(compact.get("comment"), str):
         compact["comment"] = with_versions(compact["comment"])
     if "progress_graph" in compact:

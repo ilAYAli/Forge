@@ -425,6 +425,14 @@ def run_cost_texts() -> dict[str, str]:
     return {run: cost_text(items) for run, items in runs.items()}
 
 
+def run_cost_usd() -> dict[str, float]:
+    runs: dict[str, float] = {}
+    for item in cost_records():
+        if item["usd"] is not None:
+            runs[str(item.get("run") or "")] = runs.get(str(item.get("run") or ""), 0.0) + item["usd"]
+    return runs
+
+
 # --- Coordinator-side setup --------------------------------------------------
 
 def ssh_conf_path() -> Path:

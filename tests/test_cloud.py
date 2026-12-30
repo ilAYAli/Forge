@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -290,6 +291,24 @@ class CostTests(unittest.TestCase):
             cloud.terminate(self.pool, ["i-1"])
         self.clock[0] += 7200
         self.assertEqual({"r": "about $0.34 in all"}, cloud.run_cost_texts())
+
+    def test_the_page_gets_the_cost_of_running_and_finished_runs(self) -> None:
+        from forge_lib import web
+
+        self.record({"SpotPriceHistory": [{"SpotPrice": "0.5"}]})
+        self.clock[0] += 1800
+        for state in ("current", "done"):
+            run = web._compact_web_api_run({"run": "r", "state": state})
+            self.assertAlmostEqual(0.25, run["cloud_usd"])
+        self.assertNotIn("cloud_usd", web._compact_web_api_run({"run": "other"}))
+        page = next(value for value in vars(web).values() if isinstance(value, str) and "function runCostHtml" in value)
+        script = page[page.index("    function runCostHtml"):page.index("    // A launch that failed is news")]
+        node = shutil.which("node")
+        if node:
+            shown = subprocess.run([node, "-e", "const attrEsc=String;" + script
+                                    + "console.log(runCostHtml({cloud_usd:0.254,cloud_cost:'x'})+'|'+runCostHtml({}))"],
+                                   capture_output=True, text=True, check=True).stdout
+            self.assertIn("(0.25$)</span>|", shown)
 
     def test_an_unknown_price_is_said_and_stops_nothing(self) -> None:
         self.record(cloud.CloudError("denied"))
