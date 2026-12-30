@@ -6468,6 +6468,12 @@ def _cmd_wait(args: argparse.Namespace) -> int:
         except Exception as exc:
             print(f"sprt.db recording failed: {exc}", file=sys.stderr)
         try:
+            from .sprt_games import save_run_games
+
+            save_run_games(manifest_path.parent, manifest, event)
+        except Exception as exc:  # a by-product must not lose the completion
+            print(f"keeping the games failed: {exc}", file=sys.stderr)
+        try:
             from .web import remember_web_run_payload
 
             remember_web_run_payload(payload, coordinator_runs=configured_coordinator_runs())

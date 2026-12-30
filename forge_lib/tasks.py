@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from .core import *
 from .manifest import *
 from .config import default_task_complete_command
+from .sprt_games import task_game_files
 from .capacity import (
     OOM_SCORE_ADJ_NEW,
     OOM_SCORE_ADJ_STEP_SECONDS,
@@ -1681,6 +1682,18 @@ def sync_task_result(
     sync_payload_path = local_state_path.with_suffix(local_state_path.suffix + ".sync.json")
     write_json(sync_payload_path, payload)
     transfers.append((sync_payload_path, coordinator_state_path))
+
+    games = task_game_files(transfers) if state == "done" else []
+    if games:
+        size = sum(local.stat().st_size for local, _ in [*transfers, *games])
+        if parse_coordinator(coordinator)[0] and size <= PUT_MAX_BYTES:
+            # No connection of their own; ahead of the result marker, which goes last.
+            transfers[:0] = games
+        else:
+            try:
+                sync_files_to_coordinator(coordinator, games)
+            except Exception as exc:  # the result counts without its games
+                print(f"{local_task['id']}: games not kept: {exc}", file=sys.stderr)
 
     sync_files_to_coordinator(coordinator, transfers)
     if state == "done" and checkpoint_pairs:
