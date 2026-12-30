@@ -1631,6 +1631,9 @@ def forget_hosts(run: str, names: set[str]) -> None:
         pass
 
 
+RELEASE_ATTEMPTS = 3
+
+
 def release_run(run: str, *, log: Callable[[str], None] = print) -> int:
     """Terminate every cloud worker of a run; never raises."""
     return release_runs([run], log=log)
@@ -1648,13 +1651,18 @@ def release_runs(runs: list[str], *, log: Callable[[str], None] = print) -> int:
     label = runs[0] if len(runs) == 1 else f"{len(runs)} runs"
     terminated = 0
     for pool in pools.values():
-        try:
-            instances = [item for item in list_instances(pool, runs[0] if len(runs) == 1 else None,
-                                                         states="pending,running,stopping,stopped")
-                         if item.run in wanted]
-            terminate(pool, [item.id for item in instances])
-        except CloudError as exc:
-            log(f"cloud: {label}: could not release {pool.name} workers: {exc}")
+        for attempt in range(RELEASE_ATTEMPTS):
+            try:
+                instances = [item for item in list_instances(pool, runs[0] if len(runs) == 1 else None,
+                                                             states="pending,running,stopping,stopped")
+                             if item.run in wanted]
+                terminate(pool, [item.id for item in instances])
+                break
+            except CloudError as exc:
+                log(f"cloud: {label}: could not release {pool.name} workers: {exc}")
+                if attempt + 1 < RELEASE_ATTEMPTS:
+                    time.sleep(5)
+        else:
             continue
         for item in instances:
             set_ssh_host(item.name, None)

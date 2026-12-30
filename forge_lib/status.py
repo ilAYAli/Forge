@@ -6402,6 +6402,11 @@ def _cmd_wait(args: argparse.Namespace) -> int:
     def finish(event: str, state: str, rc: int, manifest: dict[str, Any]) -> int:
         if not manifest_path.exists():
             return deleted()
+        # First of all: cloud workers cost money until they are gone, and every
+        # result is on the coordinator by now.
+        from .cloud import release_run
+
+        release_run(manifest_path.parent.name)
         finalization = None
         worker_cache_cleanup = None
         if event == "run_done" and state == "ok" and isinstance(manifest.get("finalize"), dict):
@@ -6435,10 +6440,6 @@ def _cmd_wait(args: argparse.Namespace) -> int:
             finalizer = manifest.get("finalize")
             if isinstance(finalizer, dict):
                 cleanup_partials(manifest, finalizer)
-        # After the worker cache cleanup, which still reaches cloud workers.
-        from .cloud import release_run
-
-        release_run(manifest_path.parent.name)
         try:
             from .workers import release_run_hosts
 

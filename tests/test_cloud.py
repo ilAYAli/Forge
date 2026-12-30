@@ -588,8 +588,20 @@ class ScaleTests(unittest.TestCase):
         with mock.patch.object(cloud, "cloud_pools", return_value=POOLS), \
                 mock.patch.object(cloud, "list_instances", side_effect=cloud.CloudError("offline")):
             messages: list[str] = []
-            self.assertEqual(cloud.release_run("r", log=messages.append), 0)
+            with mock.patch.object(cloud.time, "sleep"):
+                self.assertEqual(cloud.release_run("r", log=messages.append), 0)
         self.assertIn("offline", messages[0])
+
+    def test_release_run_tries_again_when_aws_does_not_answer(self) -> None:
+        instance = cloud.Instance(id="i-1", name="aws-1", type="c7a.large", state="running", run="r",
+                                  lifecycle="spot", launched="t")
+        with mock.patch.object(cloud, "cloud_pools", return_value=POOLS), \
+                mock.patch.object(cloud, "list_instances", side_effect=[cloud.CloudError("offline"), [instance]]), \
+                mock.patch.object(cloud, "terminate") as terminate, \
+                mock.patch.object(cloud, "set_ssh_host"), mock.patch.object(cloud, "forget_hosts"), \
+                mock.patch.object(cloud.time, "sleep"):
+            self.assertEqual(1, cloud.release_run("r", log=lambda _m: None))
+        terminate.assert_called_once_with(POOLS["aws"], ["i-1"])
 
 
 class BringUpTests(unittest.TestCase):
