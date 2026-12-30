@@ -474,6 +474,65 @@ class ScaleTests(unittest.TestCase):
                 self.assertEqual(lifetime is not None, expire.called)
         self.terminate.assert_not_called()
 
+    def lose(self, suffix: str, reason: str = "Server.SpotInstanceTermination") -> tuple[cloud.Instance, object]:
+        """A machine with a cost record, and AWS's answer when asked about it."""
+        gone = self.instance(suffix, "c7a.16xlarge", "t0")
+        path = cloud.cost_path(self.pool, gone.id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"name": gone.name, "run": "r", "cores": 64, "started_epoch": 0, "usd_hour": 1}))
+        return gone, lambda _pool, *args: [[gone.id, "terminated", reason]] if "StateReason.Code" in args[-1] else []
+
+    def test_a_machine_aws_took_back_is_replaced_once(self) -> None:
+        gone, answer = self.lose("dead")
+        left, new = self.instance("aaaa", "c7a.16xlarge", "t1"), self.instance("bbbb", "c7a.16xlarge", "t2")
+        with mock.patch.object(cloud, "aws", side_effect=answer), \
+                mock.patch.object(cloud, "list_instances", return_value=[left]), \
+                mock.patch.object(cloud, "free_vcpus", return_value=192), \
+                mock.patch.object(cloud, "run_dir_for_name", return_value=Path("/nonexistent")), \
+                mock.patch.object(cloud, "expire") as expire, \
+                mock.patch.object(cloud, "launch", return_value=[new]) as launch:
+            lost = cloud.lost_instances(self.pool, "r")
+            self.assertEqual([gone.id], list(lost))
+            cloud.set_deadline(self.pool, [gone, left], cloud.time.time() + 1200, log=lambda _m: None)
+            self.assertTrue(cloud.replace_lost(self.pool, "r", lost, log=lambda _m: None))
+            self.assertEqual({}, cloud.lost_instances(self.pool, "r"))
+        self.assertEqual(["c7a.16xlarge"], launch.call_args.args[1])  # not the free quota
+        self.assertAlmostEqual(cloud.machine_deadline(left.id), cloud.machine_deadline(new.id), delta=5)
+        self.assertEqual([new], expire.call_args.args[2])
+
+    def test_a_replacement_aws_refuses_is_tried_again(self) -> None:
+        _gone, answer = self.lose("dead")
+        with mock.patch.object(cloud, "aws", side_effect=answer), \
+                mock.patch.object(cloud, "list_instances", return_value=[]), \
+                mock.patch.object(cloud, "free_vcpus", return_value=192), \
+                mock.patch.object(cloud, "run_dir_for_name", return_value=Path("/nonexistent")), \
+                mock.patch.object(cloud, "launch", side_effect=cloud.CloudError("InsufficientInstanceCapacity")):
+            lost = cloud.lost_instances(self.pool, "r")
+            self.assertFalse(cloud.replace_lost(self.pool, "r", lost, log=lambda _m: None))
+            self.assertEqual(list(lost), list(cloud.lost_instances(self.pool, "r")))
+
+    def test_only_machines_aws_took_back_are_replaced(self) -> None:
+        for reason in ("Client.UserInitiatedShutdown", "Client.InstanceInitiatedShutdown"):
+            _gone, answer = self.lose("dead", reason)
+            with mock.patch.object(cloud, "aws", side_effect=answer):
+                self.assertEqual({}, cloud.lost_instances(self.pool, "r"))
+        # aws:0 right after AWS took one: it stays gone.
+        _gone, answer = self.lose("dead")
+        with mock.patch.object(cloud, "aws", side_effect=answer), \
+                mock.patch.object(cloud, "list_instances", return_value=[]):
+            cloud.scale(self.pool, "r", 0, log=lambda _m: None)
+            self.assertEqual({}, cloud.lost_instances(self.pool, "r"))
+
+    def test_a_machine_with_little_time_left_is_not_replaced(self) -> None:
+        gone, answer = self.lose("dead")
+        cloud.set_deadline(self.pool, [gone], cloud.time.time() + 120, log=lambda _m: None)
+        with mock.patch.object(cloud, "aws", side_effect=answer), \
+                mock.patch.object(cloud, "run_dir_for_name", return_value=Path("/nonexistent")), \
+                mock.patch.object(cloud, "launch") as launch:
+            self.assertTrue(cloud.replace_lost(self.pool, "r", cloud.lost_instances(self.pool, "r"), log=lambda _m: None))
+            self.assertEqual({}, cloud.lost_instances(self.pool, "r"))
+        launch.assert_not_called()
+
     def test_without_for_machines_stay_until_the_run_ends(self) -> None:
         running = self.instance("aaaa", "c7a.16xlarge", "t1")
         clock, live = [1000.0], [True]

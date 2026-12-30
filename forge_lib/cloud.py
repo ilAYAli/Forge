@@ -1716,7 +1716,7 @@ def scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None]
 
 
 def _scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None],
-           lifetime: float | None = None, ending: list[Instance]) -> int:
+           lifetime: float | None = None, ending: list[Instance], replacing: bool = False) -> int:
     requested_zero = cores == 0
     if requested_zero:
         clear_problems(run, pool.name)
@@ -1737,6 +1737,12 @@ def _scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None
     with run_lock(run):
         current = list_instances(pool, run)
         have = sum(types.get(item.type, {"cores": 0})["cores"] for item in current)
+        if cores is not None or not current:
+            # This request says how many cores there are to be: machines lost
+            # before it are not to be replaced on top.
+            settle_lost(pool, unsettled(pool, run) - {item.id for item in current})
+        if replacing:
+            cores = have + (cores or 0)
         if cores is None and current:
             # aws:max allocates once. Again, it only sets the end: --for, or
             # the run's own without it. A number of cores asks for more.
@@ -1806,13 +1812,128 @@ def _scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None
             + (f" until {time.strftime('%H:%M', time.localtime(deadline))}" if deadline is not None else ""))
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(launched))) as executor:
         results = list(executor.map(lambda item: bring_up(pool, item, run, log=log), launched))
-    if deadline is not None and (current or any(results)):
+    if replacing:
+        # A --for given meanwhile has set the new machine's end already.
+        for item in launched:
+            if deadline is not None and not deadline_path(pool, item.id).exists():
+                set_deadline(pool, [item], deadline, log=log)
+        if deadline is not None:
+            ending.extend(launched)
+    elif deadline is not None and (current or any(results)):
         set_deadline(pool, launched, deadline, log=log)
         set_deadline(pool, current, deadline, log=log, reschedule=True)
         ending.extend(current + launched)
     elif lifetime is None and current:
         clear_deadline(pool, current, log=log)
     return 0 if all(results) else 1
+
+
+# --- Machines AWS takes back -------------------------------------------------
+
+WATCH_SECONDS = 30
+WATCH_RUN_SECONDS = 120
+REPLACE_RETRY_SECONDS = 300
+# A new machine needs a minute or two before it plays.
+REPLACE_MIN_SECONDS = 300
+TAKEN_BACK = "Server.SpotInstanceTermination"
+
+
+def settled_path(pool: Pool, instance_id: str) -> Path:
+    return pool.state_dir / "settled" / instance_id
+
+
+def settle_lost(pool: Pool, ids: set[str]) -> None:
+    for instance_id in ids:
+        path = settled_path(pool, instance_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+
+
+def unsettled(pool: Pool, run: str) -> set[str]:
+    """The run's machines, running or gone, that nobody has replaced or given up."""
+    ids = set()
+    for path in (pool.state_dir / "costs").glob("*.json"):
+        try:
+            if read_json(path).get("run") == run and not settled_path(pool, path.stem).exists():
+                ids.add(path.stem)
+        except (OSError, ValueError, SystemExit):
+            continue
+    return ids
+
+
+def lost_instances(pool: Pool, run: str) -> dict[str, dict[str, Any]]:
+    """The cost records of the machines AWS took back from this run, by instance id."""
+    ids = unsettled(pool, run)
+    if not ids:
+        return {}
+    try:
+        rows = aws(pool, "ec2", "describe-instances", "--filters", f"Name=instance-id,Values={','.join(sorted(ids))}",
+                   "--query", "Reservations[].Instances[].[InstanceId,State.Name,StateReason.Code]")
+    except (CloudError, OSError, subprocess.SubprocessError):
+        return {}
+    return {row[0]: read_json(cost_path(pool, row[0])) for row in rows or []
+            if row[1] in {"shutting-down", "terminated"} and row[2] == TAKEN_BACK}
+
+
+def replace_lost(pool: Pool, run: str, lost: dict[str, dict[str, Any]], *,
+                 log: Callable[[str], None]) -> bool:
+    """Start as many cores as AWS took back, until the time the lost machines had."""
+    names = " ".join(str(item["name"]) for item in lost.values())
+    settle_costs(pool, run)
+    for item in lost.values():
+        set_ssh_host(str(item["name"]), None)
+    forget_hosts(run, {str(item["name"]) for item in lost.values()})
+    ends = [machine_deadline(instance_id) for instance_id in lost]
+    lifetime = None if None in ends else max(end for end in ends if end is not None) - time.time()
+    if lifetime is not None and lifetime < REPLACE_MIN_SECONDS:
+        log(f"cloud: AWS took back {names}; too close to the end to replace")
+        settle_lost(pool, set(lost))
+        return True
+    log(f"cloud: AWS took back {names}; starting a replacement")
+    ending: list[Instance] = []
+    try:
+        failed = _scale(pool, run, sum(int(item["cores"]) for item in lost.values()), log=log,
+                        lifetime=lifetime, ending=ending, replacing=True)
+    except (CloudError, OSError, subprocess.SubprocessError) as exc:
+        set_problem(run, pool.name, str(exc))
+        log(f"cloud: {run} {pool.name}: {exc}")
+        failed = 1
+    if ending:
+        threading.Thread(target=expire, args=(pool, run, ending, time.time()), kwargs={"log": log}).start()
+    if failed:
+        for instance_id in lost:
+            settled_path(pool, instance_id).unlink(missing_ok=True)
+        return False
+    return True
+
+
+def watch(pool: Pool, run: str, *, log: Callable[[str], None]) -> int:
+    """Replace the machines AWS takes back, until the run ends; one watcher for each run."""
+    path = cache_dir() / "cloud" / "locks" / f"{run}.{pool.name}.watch.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return 0
+        run_checked = retry_at = 0.0
+        while True:
+            if time.time() - run_checked >= WATCH_RUN_SECONDS:
+                if not run_is_live(run):
+                    return 0
+                run_checked = time.time()
+            if time.time() >= retry_at and (lost := lost_instances(pool, run)) and run_is_live(run):
+                if not replace_lost(pool, run, lost, log=log):
+                    retry_at = time.time() + REPLACE_RETRY_SECONDS
+            time.sleep(WATCH_SECONDS)
+
+
+def spawn_watch(pool_name: str, run: str) -> None:
+    with cloud_log_path(run).open("a", encoding="utf-8") as handle:
+        subprocess.Popen(
+            outliving_command([sys.executable, str(script_path()), "cloud", "watch", pool_name, run]),
+            stdin=subprocess.DEVNULL, stdout=handle, stderr=subprocess.STDOUT, start_new_session=True,
+        )
 
 
 def forget_hosts(run: str, names: set[str]) -> None:
@@ -1977,7 +2098,11 @@ def _cmd_cloud(args: argparse.Namespace) -> int:
         if parsed is None:
             raise SystemExit(f"cloud: expected POOL:CORES or POOL:max, got {args.spec!r}")
         lifetime = parse_duration(args.duration) if args.duration else None
+        if parsed[1] != 0 and pools[parsed[0]].market == "spot":
+            spawn_watch(parsed[0], args.run)
         return scale(pools[parsed[0]], args.run, parsed[1], log=_log, lifetime=lifetime)
+    if command == "watch":
+        return watch(_pool(args.pool), args.run, log=_log)
     if command == "build":
         return build_command(args.commits, detach=args.detach)
     if command == "ls":
@@ -2081,6 +2206,9 @@ def add_cloud_parser(sub: Any) -> None:
     build = cloud_sub.add_parser("build", help="Build engines for the cloud CPU on the pool's build_host.")
     build.add_argument("commits", nargs="+", help="Enyo commits.")
     build.add_argument("--detach", action="store_true", help="Return at once.")
+    watch_parser = cloud_sub.add_parser("watch", help="Replace a run's machines that AWS takes back (started by scale).")
+    watch_parser.add_argument("pool")
+    watch_parser.add_argument("run")
     cloud_sub.add_parser("ls", help="List cloud workers.")
     down = cloud_sub.add_parser("down", help="Terminate cloud workers (default: all).")
     down.add_argument("names", nargs="*", help="Worker names or instance ids.")

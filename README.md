@@ -605,6 +605,7 @@ after launch, boot and engine builds included. `aws:max` starts instances only
 for a run that has none. Given again it adds nothing and only sets when the
 running ones end: with `--for` after that time, without it when the run ends.
 `aws:N` adds cores up to `N`.
+Spot machines that AWS takes back are replaced until the time they had left.
 
 An SPSA run takes more workers while it runs, cloud or not: `worker set` adds
 shards for them. The tuning and its number of games stay the same; it finishes
