@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import datetime
 import fcntl
 import hashlib
 import json
@@ -387,6 +388,37 @@ def end_costs(pool: Pool, ids: list[str]) -> None:
             item = read_json(path)
             write_json(path, {"ended_epoch": time.time(), **item})
         except (OSError, ValueError, TypeError, SystemExit):
+            continue
+
+
+def settle_costs(pool: Pool, run: str | None = None) -> None:
+    """End the records of machines that are gone without Forge: AWS takes spot machines back."""
+    ids = []
+    for path in (pool.state_dir / "costs").glob("*.json"):
+        try:
+            item = read_json(path)
+        except (OSError, ValueError, SystemExit):
+            continue
+        if not item.get("ended_epoch") and run in (None, item.get("run")):
+            ids.append(path.stem)
+    if not ids:
+        return
+    try:
+        rows = aws(pool, "ec2", "describe-instances", "--filters", f"Name=instance-id,Values={','.join(ids)}",
+                   "--query", "Reservations[].Instances[].[InstanceId,State.Name,StateTransitionReason]")
+    except CloudError:
+        return
+    known = {row[0]: row for row in rows or []}
+    for instance_id in ids:
+        _id, state, reason = known.get(instance_id, (instance_id, "terminated", ""))
+        if state not in {"shutting-down", "terminated"}:
+            continue
+        when = re.search(r"\((\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) GMT\)", reason or "")
+        ended = (datetime.datetime.fromisoformat(when.group(1) + "+00:00").timestamp() if when else time.time())
+        path = cost_path(pool, instance_id)
+        try:
+            write_json(path, {**read_json(path), "ended_epoch": ended})
+        except (OSError, ValueError, SystemExit):
             continue
 
 
@@ -1679,6 +1711,8 @@ def release_runs(runs: list[str], *, log: Callable[[str], None] = print) -> int:
                                                              states="pending,running,stopping,stopped")
                              if item.run in wanted]
                 terminate(pool, [item.id for item in instances])
+                for name in runs:
+                    settle_costs(pool, name)
                 break
             except CloudError as exc:
                 log(f"cloud: {label}: could not release {pool.name} workers: {exc}")
@@ -1801,6 +1835,7 @@ def _cmd_cloud(args: argparse.Namespace) -> int:
         pool = _pool()
         types = instance_types(pool)
         instances = list_instances(pool, states="pending,running,stopping,stopped,shutting-down")
+        settle_costs(pool)
         month = time.strftime("%Y-%m")
         spent = [item for item in cost_records()
                  if time.strftime("%Y-%m", time.localtime(float(item["started_epoch"]))) == month]

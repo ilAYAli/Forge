@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import shutil
@@ -309,6 +310,17 @@ class CostTests(unittest.TestCase):
                                     + "console.log(runCostHtml({cloud_usd:0.254,cloud_cost:'x'})+'|'+runCostHtml({}))"],
                                    capture_output=True, text=True, check=True).stdout
             self.assertIn("(0.25$)</span>|", shown)
+
+    def test_a_machine_aws_took_back_stops_costing(self) -> None:
+        self.record({"SpotPriceHistory": [{"SpotPrice": "0.5"}]})
+        [path] = (self.pool.state_dir / "costs").glob("*.json")
+        started = cloud.cost_records()[0]["started_epoch"]
+        gone = datetime.datetime.fromtimestamp(started + 1800, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        self.clock[0] += 36000
+        for state, usd in (("running", 5.0), ("terminated", 0.25)):
+            with mock.patch.object(cloud, "aws", return_value=[[path.stem, state, f"Service initiated ({gone} GMT)"]]):
+                cloud.settle_costs(self.pool, "r")
+            self.assertAlmostEqual(usd, cloud.cost_records()[0]["usd"], places=3)
 
     def test_an_unknown_price_is_said_and_stops_nothing(self) -> None:
         self.record(cloud.CloudError("denied"))
