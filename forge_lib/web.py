@@ -2970,6 +2970,7 @@ _SPRT_REPORT_HTML = r"""<!DOCTYPE html>
       <label>reference net<input id="reference" placeholder="nn-*.nnue" value="__FORGE_SPRT_DEFAULT_REFERENCE_NET__"></label>
       <label>tc<input id="tc" placeholder="timed, 10+0.1,14+0.1, *,!8+2" value="__FORGE_SPRT_DEFAULT_TC__"></label>
       <label class="verbose" title="One row per net: its newest result, whichever engine played it"><input id="newest" type="checkbox">newest only</label>
+      <label class="verbose" title="Also results older than 4 weeks"><input id="old" type="checkbox">older than 4 weeks</label>
     </form>
     <div class="table-wrap"><table><thead></thead><tbody></tbody></table></div>
   </main>
@@ -2985,6 +2986,7 @@ _SPRT_REPORT_HTML = r"""<!DOCTYPE html>
         reference_engine:document.querySelector('#reference-engine').value,
         tc:document.querySelector('#tc').value,
         group_by:document.querySelector('#newest').checked ? 'net' : 'candidate',
+        max_age_days:document.querySelector('#old').checked ? '0' : '28',
         limit:'1000'});
       if (document.querySelector('#show-runs').checked) p.set('verbose','1');
       return p;
@@ -3071,6 +3073,8 @@ _SPRT_REPORT_HTML = r"""<!DOCTYPE html>
       if(initial.has(key)) document.querySelector(`#${id}`).value=initial.get(key);
     document.querySelector('#show-runs').checked=initial.get('verbose')==='1';
     document.querySelector('#newest').checked=initial.get('group_by')==='net';
+    // An old net is still a net to compare with.
+    document.querySelector('#old').checked=netsView || initial.get('max_age_days')==='0';
     if (netsView) keepView='view=nets';
     load();
   </script>
@@ -3992,6 +3996,7 @@ def _api_sprt_score(query: str) -> bytes:
         tc=value("tc", SPRT_DEFAULT_TC_FILTER),
         group_by=value("group_by", "candidate"),
         min_games=int(value("min_games", "1500")),
+        max_age_days=int(value("max_age_days", "0")),
         limit=int(value("limit", "20")),
     )
     return json.dumps(payload, separators=(",", ":")).encode()

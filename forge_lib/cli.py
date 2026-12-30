@@ -552,6 +552,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Rank each engine and net ('candidate') or each net by its latest result ('net').",
     )
     report.add_argument("--min-games", type=int, default=1500)
+    report.add_argument("--max-age-days", type=int, default=0, help="leave out older results (default: 0, none)")
     report.add_argument("--limit", type=int, default=20)
     report.add_argument("--json", action="store_true")
     report.set_defaults(func=cmd_report)

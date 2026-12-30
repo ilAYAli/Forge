@@ -159,6 +159,15 @@ class CorrectionTests(unittest.TestCase):
         finally:
             connection.close()
 
+    def test_results_over_the_age_limit_are_left_out(self) -> None:
+        def ages(days: int, limit: int) -> int:
+            with sqlite3.connect(self.db) as connection:
+                connection.execute("UPDATE sprt SET date = strftime('%Y-%m-%d %H:%M', 'now', 'localtime', ?)", (f"-{days} days",))
+            connection.close()
+            return len(reports.sprt_score_report(min_games=1, max_age_days=limit, db_path=self.db)["rows"])
+
+        self.assertEqual((1, 0, 1), (ages(27, 28), ages(29, 28), ages(29, 0)))
+
     def test_recount_is_ranked_marked_and_keeps_the_recorded_numbers(self) -> None:
         with self.assertRaises(SystemExit):
             sprt_hosts.cmd_recount(recount_args(str(self.run_dir), without="host-fast"))

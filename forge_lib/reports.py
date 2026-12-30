@@ -90,11 +90,14 @@ def sprt_score_report(
     group_by: str = "candidate",
     min_games: int = 1500,
     limit: int = 20,
+    max_age_days: int = 0,
     show_run: bool = False,
     db_path: Path | None = None,
 ) -> dict[str, Any]:
     if min_games < 0:
         raise ValueError("min_games must be non-negative")
+    if max_age_days < 0:
+        raise ValueError("max_age_days must be non-negative")
     if limit < 1 or limit > 1000:
         raise ValueError("limit must be between 1 and 1000")
     if group_by not in SPRT_GROUPS:
@@ -154,6 +157,9 @@ def sprt_score_report(
         where.append("(candidate_options IS NULL OR candidate_options = '')")
     if "suspect" in table_columns:
         where.append("suspect IS NULL")
+    if max_age_days:
+        where.append("date >= date('now', 'localtime', ?)")
+        params.append(f"-{max_age_days} days")
     result_predicate = " AND ".join(where) or "1"
 
     # Filters on the sides, after a row is seen from the candidate's side.
@@ -257,6 +263,7 @@ def sprt_score_report(
             "tc": tc_value,
             "group_by": group_by,
             "min_games": min_games,
+            "max_age_days": max_age_days,
             "limit": limit,
         },
     }
@@ -306,6 +313,7 @@ def cmd_report(args: argparse.Namespace) -> int:
         tc=args.tc or "",
         group_by=args.group_by,
         min_games=args.min_games,
+        max_age_days=args.max_age_days,
         limit=args.limit,
     )
     if args.json:
