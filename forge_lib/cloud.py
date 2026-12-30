@@ -28,6 +28,7 @@ cached per instance family, and copied to later workers of that family.  With
 from __future__ import annotations
 
 import argparse
+import calendar
 import concurrent.futures
 import datetime
 import fcntl
@@ -458,26 +459,75 @@ def run_cost_texts() -> dict[str, str]:
 
 
 COST_WINDOW_DAYS = 28
+BILL_SECONDS = 86400  # every lookup costs $0.01
+BILL_LAG_DAYS = 2  # until then AWS may not have a day's whole cost
+
+
+def utc_day(epoch: float) -> str:
+    return time.strftime("%Y-%m-%d", time.gmtime(epoch))
+
+
+def bill_path() -> Path:
+    return cache_dir() / "cloud" / "bill.json"
+
+
+def read_bill() -> dict[str, Any]:
+    try:
+        return dict(read_json(bill_path()))
+    except (OSError, ValueError, TypeError, SystemExit):
+        return {}
+
+
+def refresh_bill(pool: Pool) -> None:
+    """Fetch what AWS charged per day, before and after credits, at most once a day."""
+    old = read_bill()
+    now = time.time()
+    if now - float(old.get("asked_epoch") or 0) < BILL_SECONDS:
+        return
+    # Noted first: a lookup that fails is not repeated by every page refresh.
+    bill_path().parent.mkdir(parents=True, exist_ok=True)
+    write_json(bill_path(), {**old, "asked_epoch": now})
+    data = aws(pool, "ce", "get-cost-and-usage", "--region", "us-east-1", "--granularity", "DAILY",
+               "--time-period", f"Start={utc_day(now - (COST_WINDOW_DAYS + 1) * 86400)},End={utc_day(now + 86400)}",
+               "--metrics", "UnblendedCost", "--group-by", "Type=DIMENSION,Key=RECORD_TYPE")
+    days = {}
+    for item in data["ResultsByTime"]:
+        amounts = {group["Keys"][0]: float(group["Metrics"]["UnblendedCost"]["Amount"]) for group in item["Groups"]}
+        credit = amounts.pop("Credit", 0.0)
+        days[item["TimePeriod"]["Start"]] = {"usd": sum(amounts.values()), "credit": -credit}
+    write_json(bill_path(), {"asked_epoch": now, "days": days})
 
 
 def recent_cost() -> dict[str, Any] | None:
-    """What the machines of the last four weeks cost; ``since`` is the first one counted."""
-    start = time.time() - COST_WINDOW_DAYS * 86400
+    """What AWS cost in the last four weeks: AWS's own number per day, Forge's estimate until it has one."""
+    now = time.time()
+    first = utc_day(now - COST_WINDOW_DAYS * 86400)
     known = [item for item in cost_records()
-             if item["usd"] is not None and float(item["started_epoch"]) >= start]
-    if not known:
-        return None
-    runs: list[dict[str, Any]] = []
-    for item in sorted(known, key=lambda item: float(item["started_epoch"]), reverse=True):
-        name = str(item.get("run") or "")
-        row = next((row for row in runs if row["run"] == name), None)
-        if row is None:
-            row = {"run": name, "usd": 0.0}
-            runs.append(row)
+             if item["usd"] is not None and utc_day(float(item["started_epoch"])) >= first]
+    billed = {day: item for day, item in (read_bill().get("days") or {}).items() if day >= first}
+    estimated: dict[str, float] = {}
+    rows: dict[tuple[str, str], dict[str, Any]] = {}
+    for item in known:
+        day = utc_day(float(item["started_epoch"]))
+        estimated[day] = estimated.get(day, 0.0) + item["usd"]
+        row = rows.setdefault((day, str(item.get("run") or "")),
+                              {"run": str(item.get("run") or ""), "usd": 0.0, "started": float(item["started_epoch"])})
         row["usd"] += item["usd"]
-        row["started"] = float(item["started_epoch"])
-    return {"usd": sum(item["usd"] for item in known), "days": COST_WINDOW_DAYS,
-            "since": min(float(item["started_epoch"]) for item in known), "runs": runs}
+        row["started"] = min(row["started"], float(item["started_epoch"]))
+    total = paid = 0.0
+    settled = utc_day(now - BILL_LAG_DAYS * 86400)
+    for day in {*billed, *estimated}:
+        item = billed.get(day) or {"usd": 0.0, "credit": 0.0}
+        total += item["usd"] if day in billed and day < settled else max(item["usd"], estimated.get(day, 0.0))
+        paid += item["usd"] - item["credit"]
+        if day not in estimated and item["usd"] >= 0.005:
+            rows[day, ""] = {"run": "", "usd": item["usd"],
+                             "started": float(calendar.timegm(time.strptime(day, "%Y-%m-%d")))}
+    if not rows:
+        return None
+    return {"usd": total, "days": COST_WINDOW_DAYS, "paid": max(0.0, paid) if billed else None,
+            "billed": sum(item["usd"] for item in billed.values()),
+            "runs": sorted(rows.values(), key=lambda row: row["started"], reverse=True)}
 
 
 def run_cost_usd() -> dict[str, float]:

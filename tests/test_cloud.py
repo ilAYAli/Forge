@@ -331,6 +331,24 @@ class CostTests(unittest.TestCase):
         self.clock[0] += 29 * 86400
         self.assertIsNone(cloud.recent_cost())
 
+    def test_the_bill_replaces_the_estimate_and_is_asked_for_once_a_day(self) -> None:
+        self.clock[0] = 1_798_600_000.0  # 2026-12-30
+        def day(start, usage, credit):
+            return {"TimePeriod": {"Start": start}, "Groups": [
+                {"Keys": [name], "Metrics": {"UnblendedCost": {"Amount": str(usd)}}}
+                for name, usd in (("Usage", usage), ("Credit", credit))]}
+        answer = {"ResultsByTime": [day("2026-12-15", 16.88, -16.88), day("2026-12-16", 7.0, -5.0), day("2026-12-30", 0, 0)]}
+        with mock.patch.object(cloud, "aws", return_value=answer) as aws:
+            cloud.refresh_bill(self.pool)
+            cloud.refresh_bill(self.pool)
+        aws.assert_called_once()
+        self.record({"SpotPriceHistory": [{"SpotPrice": "0.5"}]})
+        self.clock[0] += 3600
+        cost = cloud.recent_cost()
+        self.assertAlmostEqual(24.38, cost["usd"])
+        self.assertAlmostEqual(2.0, cost["paid"])
+        self.assertEqual(["r", "", ""], [row["run"] for row in cost["runs"]])
+
     def test_an_unknown_price_is_said_and_stops_nothing(self) -> None:
         self.record(cloud.CloudError("denied"))
         self.assertEqual({"r": "64 spot cores, price unknown"}, cloud.run_cost_texts())

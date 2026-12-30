@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from .cloud import recent_cost, run_cost_texts, run_cost_usd
+from .cloud import BILL_SECONDS, cloud_pools, read_bill, recent_cost, refresh_bill, run_cost_texts, run_cost_usd
 from .core import *
 from .engine_names import with_versions
 from .reports import (
@@ -2327,13 +2327,14 @@ _HTML = r"""<!DOCTYPE html>
       const usd = value => `${Number(value).toFixed(2)}$`;
       const row = (when, name, value) => `<div class="cost-row"><span class="cost-when">${esc(when)}</span>`
         + `<span class="cost-run">${esc(name)}</span><span class="cost-usd">${esc(value)}</span></div>`;
-      const shown = cost.runs.slice(0, 15), rest = cost.runs.slice(15);
+      const shown = cost.runs.slice(0, 20), rest = cost.runs.slice(20);
       return `<button class="top-btn limits-btn" type="button">cost: ${usd(cost.usd)}</button>`
         + `<div class="limits-pop"><div class="costs">`
         + row('', `AWS, last ${cost.days} days`, usd(cost.usd))
-        + shown.map(run => row(day(run.started), run.run, usd(run.usd))).join('')
-        + (rest.length ? row('', `${rest.length} older runs`, usd(rest.reduce((sum, run) => sum + run.usd, 0))) : '')
-        + `<div class="cost-note">Estimate without VAT. Counted since ${esc(day(cost.since))}.</div></div></div>`;
+        + shown.map(run => row(day(run.started), run.run || 'AWS bill for the day', usd(run.usd))).join('')
+        + (rest.length ? row('', `${rest.length} older`, usd(rest.reduce((sum, run) => sum + run.usd, 0))) : '')
+        + `<div class="cost-note">${cost.paid == null ? 'Estimate, without VAT.'
+          : `Billed so far: ${usd(cost.billed)}. Credits paid ${usd(cost.billed - cost.paid)}, you ${usd(cost.paid)}.`}</div></div></div>`;
     }
 
     function runCostHtml(r) {
@@ -3999,6 +4000,22 @@ def _api_history(query: str) -> bytes:
     return json.dumps(payload, separators=(",", ":")).encode()
 
 
+def _start_bill_refresh() -> None:
+    def refresh() -> None:
+        with _BILL_LOCK:
+            for pool in cloud_pools().values():
+                try:
+                    refresh_bill(pool)
+                except Exception as exc:
+                    print(f"aws bill: {exc}", file=sys.stderr)
+
+    if not _BILL_LOCK.locked() and time.time() - float(read_bill().get("asked_epoch") or 0) >= BILL_SECONDS:
+        threading.Thread(target=refresh, daemon=True).start()
+
+
+_BILL_LOCK = threading.Lock()
+
+
 def _api_status() -> bytes:
     global _STATUS_CACHE, _STATUS_CACHE_EPOCH, _STATUS_CACHE_ERROR
     now = time.time()
@@ -4026,6 +4043,7 @@ def _api_status() -> bytes:
         return json.dumps(_empty_status_payload(loading=True, error=error)).encode()
     cached["refreshing"] = refreshing
     cached["page_version"] = _PAGE_VERSION
+    _start_bill_refresh()
     cached["recent_cost"] = recent_cost()
     if error:
         cached["error"] = error
