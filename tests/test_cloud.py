@@ -413,6 +413,30 @@ class ScaleTests(unittest.TestCase):
                 self.assertEqual(lifetime is not None, expire.called)
         self.terminate.assert_not_called()
 
+    def test_without_for_machines_stay_until_the_run_ends(self) -> None:
+        running = self.instance("aaaa", "c7a.16xlarge", "t1")
+        clock, live = [1000.0], [True]
+
+        def sleep(seconds: float) -> None:
+            clock[0] += seconds
+            if clock[0] == 1060:  # a second terminal, during the first command's wait
+                cloud.scale(self.pool, "r", None, log=lambda _m: None)
+            if clock[0] > 50000:
+                live[0] = False
+
+        with mock.patch.object(cloud, "list_instances", return_value=[running]), \
+                mock.patch.object(cloud, "free_vcpus", return_value=192), \
+                mock.patch.object(cloud, "launch") as launch, \
+                mock.patch.object(cloud, "run_is_live", side_effect=lambda _run: live[0]), \
+                mock.patch.object(cloud.time, "time", side_effect=lambda: clock[0]), \
+                mock.patch.object(cloud.time, "sleep", side_effect=sleep):
+            cloud.scale(self.pool, "r", None, log=lambda _m: None, lifetime=1200.0)
+        launch.assert_not_called()
+        self.assertGreater(clock[0], 50000)
+        self.terminate.assert_not_called()  # release_run does it
+        self.assertIsNone(cloud.machine_deadline(running.id))
+        self.assertIn(f"shutdown -h +{self.pool.max_hours * 60}", self.mocks[9].call_args.args[1])
+
     def test_for_ends_machines_that_were_started_without_it(self) -> None:
         running = [self.instance("aaaa", "c7a.16xlarge", "t1"), self.instance("bbbb", "c7a.16xlarge", "t2")]
         clock = [1000.0]

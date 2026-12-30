@@ -427,9 +427,10 @@ def settle_costs(pool: Pool, run: str | None = None) -> None:
 def machine_deadline(instance_id: str) -> float | None:
     """When ``--for`` ends this machine; None: with its run."""
     try:
-        return float((cache_dir() / "cloud" / "deadlines" / instance_id).read_text(encoding="utf-8"))
+        value = float((cache_dir() / "cloud" / "deadlines" / instance_id).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    return None if value == math.inf else value
 
 
 def end_text(live: list[dict[str, Any]]) -> str:
@@ -1606,12 +1607,22 @@ def set_deadline(pool: Pool, instances: list[Instance], deadline: float, *,
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(str(deadline), encoding="utf-8")
         if reschedule:
-            minutes = min(pool.max_hours * 60,
-                          max(1, math.ceil((deadline - time.time()) / 60)) + LIFETIME_GRACE_MINUTES)
+            minutes = pool.max_hours * 60
+            if deadline != math.inf:
+                minutes = min(minutes, max(1, math.ceil((deadline - time.time()) / 60)) + LIFETIME_GRACE_MINUTES)
             try:
                 ssh(instance.name, f"sudo -n shutdown -c; sudo -n shutdown -h +{minutes}", timeout=60)
             except (CloudError, OSError, subprocess.SubprocessError) as exc:
                 log(f"{instance.name}: its own shutdown was not moved, it may stop sooner: {exc}")
+
+
+def clear_deadline(pool: Pool, instances: list[Instance], *, log: Callable[[str], None]) -> None:
+    """Keep these instances until their run ends, whatever ``--for`` said before."""
+    limited = [item for item in instances if machine_deadline(item.id) is not None]
+    if limited:
+        # Not deleted: the process that waits for the old deadline has to see it.
+        set_deadline(pool, limited, math.inf, log=log, reschedule=True)
+        log(f"cloud: {' '.join(item.name for item in limited)}: staying until the run ends")
 
 
 def instance_deadline(pool: Pool, instance_id: str, default: float) -> float:
@@ -1629,6 +1640,8 @@ def expire(pool: Pool, run: str, instances: list[Instance], deadline: float, *,
     """
     ids = {item.id for item in instances}
     while (left := max(instance_deadline(pool, item, deadline) for item in ids) - time.time()) > 0:
+        if left == math.inf and not run_is_live(run):
+            return  # the end of the run removes them
         time.sleep(min(60.0, left))
     with run_lock(run):
         live = [item for item in list_instances(pool, run) if item.id in ids]
@@ -1659,7 +1672,8 @@ def scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None]
 
     Instances started with a ``lifetime`` (seconds from launch) are removed
     when it ends; this call then lasts until that is done.  Instances the
-    run already has get the same deadline, later or sooner than before.
+    run already has get the same deadline, later or sooner than before;
+    without a ``lifetime`` they all stay until the run ends.
     ``aws:max`` starts instances only for a run that has none.
     """
     try:
@@ -1710,8 +1724,8 @@ def _scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None
         current = list_instances(pool, run)
         have = sum(types.get(item.type, {"cores": 0})["cores"] for item in current)
         if cores is None and current:
-            # aws:max allocates once. Again, it only moves the end (--for);
-            # a number of cores (aws:256) asks for more machines.
+            # aws:max allocates once. Again, it only sets the end: --for, or
+            # the run's own without it. A number of cores asks for more.
             cores = have
         if cores is None:
             vcpus_per_core = max(info["vcpus"] // max(1, info["cores"]) for info in types.values())
@@ -1744,6 +1758,8 @@ def _scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None
             if deadline is not None and current:
                 set_deadline(pool, current, deadline, log=log, reschedule=True)
                 ending.extend(current)
+            elif lifetime is None and current:
+                clear_deadline(pool, current, log=log)
             return 0
         vcpus_per_core = max(info["vcpus"] // max(1, info["cores"]) for info in types.values())
         available = free_vcpus(pool) // vcpus_per_core
@@ -1780,6 +1796,8 @@ def _scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None
         set_deadline(pool, launched, deadline, log=log)
         set_deadline(pool, current, deadline, log=log, reschedule=True)
         ending.extend(current + launched)
+    elif lifetime is None and current:
+        clear_deadline(pool, current, log=log)
     return 0 if all(results) else 1
 
 
