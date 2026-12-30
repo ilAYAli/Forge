@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from .cloud import run_cost_texts, run_cost_usd
+from .cloud import recent_cost, run_cost_texts, run_cost_usd
 from .core import *
 from .engine_names import with_versions
 from .reports import (
@@ -56,7 +56,7 @@ _HTML = r"""<!DOCTYPE html>
              background: var(--bg); z-index: 10; font-size: 13px; }
     #dot { width: 8px; height: 8px; border-radius: 50%; background: var(--grn); flex-shrink: 0; }
     #dot.err { background: var(--red); }
-    #coord { color: var(--dim); }
+    #coord, #aws-cost { color: var(--dim); }
     #ts { color: var(--dim); margin-left: auto; }
     .top-btn { background: none; border: 1px solid var(--border); border-radius: 4px;
              color: var(--dim); font-family: var(--font); font-size: 11px;
@@ -272,7 +272,7 @@ _HTML = r"""<!DOCTYPE html>
     @media (max-width: 640px) {
       body { font-size:12px; }
       header { gap:5px; padding:5px 7px; }
-      #coord, #restart, #sound { display:none; }
+      #coord, #aws-cost, #restart, #sound { display:none; }
       #ts { font-size:10px; }
       .top-tab { padding:2px 5px; }
       #runs { padding: 6px 5px; gap:4px; }
@@ -316,7 +316,7 @@ _HTML = r"""<!DOCTYPE html>
 
     @media (orientation: landscape) and (max-height: 560px) {
       header { padding-top:3px; padding-bottom:3px; }
-      #coord, #restart, #sound { display:none; }
+      #coord, #aws-cost, #restart, #sound { display:none; }
       #runs { padding:4px 7px; gap:3px; }
       .history-nav.top { top:31px; }
       .run-hdr { padding:4px 8px; }
@@ -396,6 +396,7 @@ _HTML = r"""<!DOCTYPE html>
     <nav class="top-tabs"><a class="top-tab active" href="/">runs</a><a class="top-tab" href="/reports/sprt">SPRT scores</a></nav>
     <div id="limits" class="limits-menu" hidden onclick="toggleLimitsMenu(event)"></div>
     <span id="coord"></span>
+    <span id="aws-cost"></span>
     <span id="ts">Loading…</span>
     <button id="inactive" class="top-btn" type="button" onclick="toggleInactiveRuns()" title="Show or hide paginated run history">history on</button>
     <button id="restart" class="top-btn" type="button" onclick="restartWeb(this)" title="Restart this web server process">restart</button>
@@ -2882,6 +2883,11 @@ _HTML = r"""<!DOCTYPE html>
         const coordinator = String(data.coordinator || '');
         coord.textContent = coordinator ? `coordinator: ${coordinator.split(':')[0]}` : '';
         coord.title = coordinator;
+        const cost = data.recent_cost;
+        const costEl = document.getElementById('aws-cost');
+        costEl.textContent = cost ? `cost: ${Number(cost.usd).toFixed(2)}$` : '';
+        costEl.title = cost ? `AWS, last ${cost.days} days; counted since ${new Date(cost.since * 1000).toLocaleDateString()}`
+          + ' (estimate, without VAT)' : '';
         lastFetchTime = data.timestamp ?? Date.now()/1000;
         const lag = Math.round(Date.now()/1000 - lastFetchTime);
         document.getElementById('ts').textContent = new Date().toLocaleTimeString()
@@ -3995,6 +4001,7 @@ def _api_status() -> bytes:
         return json.dumps(_empty_status_payload(loading=True, error=error)).encode()
     cached["refreshing"] = refreshing
     cached["page_version"] = _PAGE_VERSION
+    cached["recent_cost"] = recent_cost()
     if error:
         cached["error"] = error
     return json.dumps(_compact_web_api_payload(cached), separators=(",", ":")).encode()

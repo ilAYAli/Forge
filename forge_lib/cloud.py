@@ -457,6 +457,21 @@ def run_cost_texts() -> dict[str, str]:
     return {run: cost_text(items) for run, items in runs.items()}
 
 
+COST_WINDOW_DAYS = 28
+
+
+def recent_cost() -> dict[str, Any] | None:
+    """What the machines of the last four weeks cost; ``since`` is the first one counted."""
+    start = time.time() - COST_WINDOW_DAYS * 86400
+    known = [item for item in cost_records()
+             if item["usd"] is not None and float(item["started_epoch"]) >= start]
+    if not known:
+        return None
+    return {"usd": sum(item["usd"] for item in known), "days": COST_WINDOW_DAYS,
+            "since": min(float(item["started_epoch"]) for item in known),
+            "live": any(item["live"] for item in known)}
+
+
 def run_cost_usd() -> dict[str, float]:
     runs: dict[str, float] = {}
     for item in cost_records():

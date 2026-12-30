@@ -322,6 +322,14 @@ class CostTests(unittest.TestCase):
                 cloud.settle_costs(self.pool, "r")
             self.assertAlmostEqual(usd, cloud.cost_records()[0]["usd"], places=3)
 
+    def test_recent_cost_leaves_out_machines_older_than_four_weeks(self) -> None:
+        self.assertIsNone(cloud.recent_cost())
+        self.record({"SpotPriceHistory": [{"SpotPrice": "0.5"}]})
+        self.clock[0] += 3600
+        self.assertAlmostEqual(0.5, cloud.recent_cost()["usd"])
+        self.clock[0] += 29 * 86400
+        self.assertIsNone(cloud.recent_cost())
+
     def test_an_unknown_price_is_said_and_stops_nothing(self) -> None:
         self.record(cloud.CloudError("denied"))
         self.assertEqual({"r": "64 spot cores, price unknown"}, cloud.run_cost_texts())
