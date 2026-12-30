@@ -117,6 +117,8 @@ _HTML = r"""<!DOCTYPE html>
     .arrow.open { transform: rotate(90deg); }
     .run-name { min-width: 0; overflow: hidden; text-overflow: ellipsis;
                 white-space: nowrap; font-weight: 600; cursor: text; }
+    /* The row is a flex box: a space in the text would be dropped. */
+    .run-timing .run-cost { margin-left: 8px; }
     .run-start, .run-elapsed, .run-completion, .run-time-separator { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; flex-shrink: 0; }
     .run-timing { display:inline-flex; align-items:center; gap:0; flex-shrink:0; }
     .run-start { width: 12ch; margin-left: 8px; }
@@ -2312,7 +2314,7 @@ _HTML = r"""<!DOCTYPE html>
     function runCostHtml(r) {
       const usd = Number(r.cloud_usd);
       if (r.cloud_usd == null || !Number.isFinite(usd)) return '';
-      return ` <span class="run-completion" title="AWS: ${attrEsc(r.cloud_cost || '')} (estimate, without VAT)">(${usd.toFixed(2)}$)</span>`;
+      return `<span class="run-completion run-cost" title="AWS: ${attrEsc(r.cloud_cost || '')} (estimate, without VAT)">(${usd.toFixed(2)}$)</span>`;
     }
 
     // A launch that failed is news, unlike a host limit: shown without opening the list.
