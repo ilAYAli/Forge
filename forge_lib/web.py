@@ -2308,6 +2308,12 @@ _HTML = r"""<!DOCTYPE html>
       return hosts.length ? `<div class="group-row" onclick="selectElementText(this)">${hosts.join(', ')}</div>` : '';
     }
 
+    // A launch that failed is news, unlike a host limit: shown without opening the list.
+    function cloudProblems(limits) {
+      return (limits || []).filter(text => String(text).includes('(cloud launch'))
+        .map(text => ` — ${esc(text)}`).join('');
+    }
+
     function renderLimits(limits) {
       return (limits || []).map(text =>
         `<div class="group-row" onclick="selectElementText(this)">${esc(text)}</div>`
@@ -2529,7 +2535,7 @@ _HTML = r"""<!DOCTYPE html>
 
       if ((r.limits || []).length > 0) {
         sections.push(makeSection(r.run, 'limits',
-          `limited: <b>${r.limits.length}</b>`, 'yel',
+          `limited: <b>${r.limits.length}</b>${cloudProblems(r.limits)}`, 'yel',
           renderLimits(r.limits), false
         ));
       }

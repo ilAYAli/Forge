@@ -295,9 +295,48 @@ class ScaleTests(unittest.TestCase):
                 mock.patch.object(cloud, "launch", return_value=launched) as launch:
             self.assertEqual(cloud.scale(self.pool, "r", 128, log=lambda _m: None), 0)
         # 128 asked, quota leaves 100: 64 + 16 + 16 + 4.
-        plan = launch.call_args.args[1]
-        self.assertLessEqual(sum(C7A[name]["cores"] for name in plan), 100)
+        plan = [name for call in launch.call_args_list for name in call.args[1]]
+        self.assertEqual(100, sum(C7A[name]["cores"] for name in plan))
         self.assertEqual(plan[0], "c7a.16xlarge")
+
+    def launches(self, available: dict[str, int], cores: int | None, quota: int = 256):
+        """Scale up at an AWS that has only these machines; returns what started and the problem noted."""
+        def launch(_pool, names, _run, lifetime=None):
+            [size] = names
+            if not available.get(size):
+                raise cloud.CloudError("aws ec2 run-instances: An error occurred (InsufficientInstanceCapacity) when "
+                                       "calling the RunInstances operation (reached max retries: 2): There is no Spot "
+                                       "capacity available that matches your request.")
+            available[size] -= 1
+            return [self.instance("aaaa", size, "t")]
+
+        with mock.patch.object(cloud, "list_instances", return_value=[]), \
+                mock.patch.object(cloud, "free_vcpus", return_value=quota), \
+                mock.patch.object(cloud, "launch", side_effect=launch), \
+                mock.patch.object(cloud, "clear_problems"), \
+                mock.patch.object(cloud, "set_problem") as problem:
+            cloud.scale(self.pool, "r", cores, log=lambda _m: None)
+        started = [call.args[1].type for call in self.mocks[5].call_args_list]
+        return started, problem.call_args.args[2] if problem.called else None
+
+    def test_smaller_machines_replace_a_size_aws_has_none_of(self) -> None:
+        started, problem = self.launches({"c7a.16xlarge": 4}, None)
+        self.assertEqual((["c7a.16xlarge"] * 4, None), (started, problem))
+
+    def test_what_did_start_is_set_up_when_the_rest_is_not_to_be_had(self) -> None:
+        started, problem = self.launches({"c7a.16xlarge": 1}, None)
+        self.assertEqual(["c7a.16xlarge"], started)
+        self.assertIn("got 64 of 256 cores", problem)
+
+    def test_no_capacity_at_all_is_said_in_plain_words(self) -> None:
+        with self.assertRaises(cloud.CloudError) as caught:
+            self.launches({}, None)
+        self.assertEqual("no spot machine free at AWS right now", cloud.short_problem(str(caught.exception)))
+
+    def test_other_errors_lose_their_encoded_part(self) -> None:
+        text = ("aws ec2 run-instances: aws: [ERROR]: An error occurred (UnauthorizedOperation) when calling the "
+                "RunInstances operation: You are not authorized. Encoded authorization failure message: k1LELw8")
+        self.assertEqual("UnauthorizedOperation: You are not authorized.", cloud.short_problem(text))
 
     def test_lifetime_removes_only_the_instances_it_started(self) -> None:
         mine = self.instance("aaaa", "c7a.16xlarge", "t1")

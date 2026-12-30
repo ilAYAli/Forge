@@ -675,6 +675,42 @@ def launch(pool: Pool, types: list[str], run: str, *, lifetime: float | None = N
     return launched
 
 
+# Below this a machine is not worth its own two-minute start.
+FALLBACK_MIN_CORES = 16
+
+
+def launch_available(pool: Pool, plan: list[str], types: dict[str, dict[str, int]], run: str, *,
+                     lifetime: float | None, log: Callable[[str], None]) -> list[Instance]:
+    """Start the planned instances; a size AWS has none of is replaced by smaller ones.
+
+    Spot capacity differs by size. One launch that fails must not lose the
+    instances already started: they cost money and nobody else sets them up.
+    """
+    launched: list[Instance] = []
+    pending = sorted(plan, key=lambda name: types[name]["cores"], reverse=True)
+    while pending:
+        size = pending[0]
+        try:
+            launched.extend(launch(pool, [size], run, lifetime=lifetime))
+            pending.pop(0)
+            continue
+        except CloudError as exc:
+            problem = exc
+        smaller = {name: info for name, info in types.items()
+                   if FALLBACK_MIN_CORES <= info["cores"] < types[size]["cores"]}
+        missing = sum(types[name]["cores"] for name in pending)
+        if "InsufficientInstanceCapacity" in str(problem) and smaller and missing >= FALLBACK_MIN_CORES:
+            log(f"cloud: AWS has no {pool.market} {size} free; trying smaller ones")
+            # Rounded down: the quota is not to be overshot.
+            pending = plan_instances(missing - missing % FALLBACK_MIN_CORES, smaller)
+            continue
+        if not launched:
+            raise problem
+        log(f"cloud: {missing} cores not started: {problem}")
+        break
+    return launched
+
+
 # --- Worker-side provisioning ------------------------------------------------
 
 def ssh(host: str, command: str, *, input_text: str | None = None, timeout: float = 1800,
@@ -1177,13 +1213,23 @@ def clear_problems(run: str, pool_name: str) -> None:
         pass
 
 
+def short_problem(text: str) -> str:
+    """An AWS error without its command, retry count and encoded details."""
+    if "InsufficientInstanceCapacity" in text:
+        return ("no spot machine free" if "Spot" in text else "no machine free") + " at AWS right now"
+    match = re.search(r"An error occurred \((\w+)\) when calling the \w+ operation[^:]*: (.*)", text, re.S)
+    if match:
+        text = f"{match.group(1)}: {match.group(2).split(' Encoded authorization')[0]}"
+    return text if len(text) <= 200 else text[:197] + "..."
+
+
 def problem_texts(run_dir: Path) -> list[str]:
     texts = []
     for path in sorted(run_dir.glob("cloud-problem.*.json")):
         try:
             item = read_json(path)
             at = time.strftime("%H:%M", time.localtime(float(item["at_epoch"])))
-            texts.append(f"{item['pool']} (cloud launch failed {at}: {item['problem']})")
+            texts.append(f"{item['pool']} (cloud launch failed {at}: {short_problem(str(item['problem']))})")
         except (OSError, ValueError, KeyError, TypeError):
             continue
     return texts
@@ -1417,8 +1463,11 @@ def _scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None
         check_ssh_capacity(have + sum(types[name]["cores"] for name in plan))
         check_work(run)
         check_engines(pool, run)
-        launched = launch(pool, plan, run, lifetime=lifetime)
+        launched = launch_available(pool, plan, types, run, lifetime=lifetime, log=log)
         clear_problems(run, pool.name)
+        planned, got = (sum(types[name]["cores"] for name in names) for names in (plan, [i.type for i in launched]))
+        if got < planned:
+            set_problem(run, pool.name, f"got {got} of {planned} cores; AWS has no more {pool.market} machines free")
         log(f"cloud: {run} {pool.name} cores={have}->{have + sum(types[i.type]['cores'] for i in launched)}; "
             "starting " + " ".join(f"{i.name}({i.type})" for i in launched)
             + (f" until {time.strftime('%H:%M', time.localtime(deadline))}" if deadline is not None else ""))
