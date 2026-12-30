@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import calendar
 import concurrent.futures
+import contextlib
 import datetime
 import fcntl
 import hashlib
@@ -423,6 +424,22 @@ def settle_costs(pool: Pool, run: str | None = None) -> None:
             continue
 
 
+def machine_deadline(instance_id: str) -> float | None:
+    """When ``--for`` ends this machine; None: with its run."""
+    try:
+        return float((cache_dir() / "cloud" / "deadlines" / instance_id).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def end_text(live: list[dict[str, Any]]) -> str:
+    ends = [item["until"] for item in live if item["until"] is not None]
+    if not ends:
+        return "until the run ends"
+    some = "" if len(ends) == len(live) else "some "
+    return f"{some}until {time.strftime('%H:%M', time.localtime(max(ends)))}"
+
+
 def cost_records() -> list[dict[str, Any]]:
     """Every machine started, with ``usd`` so far; the estimate leaves out disk and address (under 1%)."""
     records = []
@@ -431,7 +448,7 @@ def cost_records() -> list[dict[str, Any]]:
             item = read_json(path)
             hours = (float(item.get("ended_epoch") or time.time()) - float(item["started_epoch"])) / 3600
             price = item.get("usd_hour")
-            records.append({**item, "live": not item.get("ended_epoch"),
+            records.append({**item, "live": not item.get("ended_epoch"), "until": machine_deadline(path.stem),
                             "usd": None if price is None else hours * float(price)})
         except (OSError, ValueError, KeyError, TypeError, AttributeError, SystemExit):
             continue
@@ -447,8 +464,8 @@ def cost_text(records: list[dict[str, Any]]) -> str:
         return f"about {total} in all" if known else total
     cores = f"{sum(int(item['cores']) for item in live)} {'/'.join(sorted({str(item['market']) for item in live}))} cores"
     if any(item["usd_hour"] is None for item in live):
-        return f"{cores}, price unknown"
-    return f"{cores}, about ${sum(float(item['usd_hour']) for item in live):.2f}/hour, {total} so far"
+        return f"{cores}, price unknown, {end_text(live)}"
+    return f"{cores}, about ${sum(float(item['usd_hour']) for item in live):.2f}/hour, {total} so far, {end_text(live)}"
 
 
 def run_cost_texts() -> dict[str, str]:
@@ -528,6 +545,17 @@ def recent_cost() -> dict[str, Any] | None:
     return {"usd": total, "days": COST_WINDOW_DAYS, "paid": max(0.0, paid) if billed else None,
             "billed": sum(item["usd"] for item in billed.values()),
             "runs": sorted(rows.values(), key=lambda row: row["started"], reverse=True)}
+
+
+def run_cloud_until() -> dict[str, float | None]:
+    """The runs with cloud machines now, and when the last of those ends; None: with the run."""
+    runs: dict[str, float | None] = {}
+    for item in cost_records():
+        if item["live"]:
+            name, until = str(item.get("run") or ""), item["until"]
+            known = runs.get(name, 0.0)
+            runs[name] = None if until is None or known is None else max(known, until)
+    return runs
 
 
 def run_cost_usd() -> dict[str, float]:
@@ -1481,12 +1509,28 @@ def failure_detail(result: subprocess.CompletedProcess[str]) -> str:
     return lines[-1] if lines else f"rc={result.returncode}"
 
 
+def join_lock(run: str) -> contextlib.AbstractContextManager[Any]:
+    """An SPSA run takes one machine at a time.
+
+    It gets new shards for each; the next machine would count those as free
+    for itself and stand idle.
+    """
+    if not run.startswith("spsa-"):
+        return contextlib.nullcontext()
+    path = cache_dir() / "cloud" / "locks" / f"{run}.join.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = path.open("w")
+    fcntl.flock(handle, fcntl.LOCK_EX)
+    return handle
+
+
 def join_run(pool: Pool, instance: Instance, run: str, *, log: Callable[[str], None]) -> None:
     sync_run_inputs(instance, run)
     install_run_engines(pool, instance, run, log=log)
     detail = ""
     for attempt in range(6):
-        result = forge_cli("worker", "set", f"{instance.name}={pool.worker_profile}:max", run, "--no-notify")
+        with join_lock(run):
+            result = forge_cli("worker", "set", f"{instance.name}={pool.worker_profile}:max", run, "--no-notify")
         if result.returncode == 0:
             log(f"{instance.name}: joined {run}")
             return

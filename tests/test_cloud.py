@@ -287,7 +287,7 @@ class CostTests(unittest.TestCase):
     def test_cost_grows_until_the_machine_is_terminated(self) -> None:
         self.record({"SpotPriceHistory": [{"SpotPrice": "0.6801"}]})
         self.clock[0] += 1800
-        self.assertEqual({"r": "64 spot cores, about $0.68/hour, $0.34 so far"}, cloud.run_cost_texts())
+        self.assertEqual({"r": "64 spot cores, about $0.68/hour, $0.34 so far, until the run ends"}, cloud.run_cost_texts())
         with mock.patch.object(cloud, "aws"):
             cloud.terminate(self.pool, ["i-1"])
         self.clock[0] += 7200
@@ -303,10 +303,10 @@ class CostTests(unittest.TestCase):
             self.assertAlmostEqual(0.25, run["cloud_usd"])
         self.assertNotIn("cloud_usd", web._compact_web_api_run({"run": "other"}))
         page = next(value for value in vars(web).values() if isinstance(value, str) and "function runCostHtml" in value)
-        script = page[page.index("    function runCostHtml"):page.index("    // A launch that failed is news")]
+        script = page[page.index("    function cloudUntilHtml"):page.index("    // A launch that failed is news")]
         node = shutil.which("node")
         if node:
-            shown = subprocess.run([node, "-e", "const attrEsc=String;" + script
+            shown = subprocess.run([node, "-e", "const attrEsc=String,esc=String,fmtEta=String;" + script
                                     + "console.log(runCostHtml({cloud_usd:0.254,cloud_cost:'x'})+'|'+runCostHtml({}))"],
                                    capture_output=True, text=True, check=True).stdout
             self.assertIn("(0.25$)</span>|", shown)
@@ -321,6 +321,16 @@ class CostTests(unittest.TestCase):
             with mock.patch.object(cloud, "aws", return_value=[[path.stem, state, f"Service initiated ({gone} GMT)"]]):
                 cloud.settle_costs(self.pool, "r")
             self.assertAlmostEqual(usd, cloud.cost_records()[0]["usd"], places=3)
+
+    def test_the_end_of_the_machines_is_told(self) -> None:
+        self.record({"SpotPriceHistory": [{"SpotPrice": "0.5"}]})
+        self.assertIn("so far, until the run ends", cloud.run_cost_texts()["r"])
+        self.assertEqual({"r": None}, cloud.run_cloud_until())
+        cloud.set_deadline(self.pool, [self.instance], self.clock[0] + 3600, log=lambda _m: None)
+        self.assertRegex(cloud.run_cost_texts()["r"], r"so far, until \d\d:\d\d$")
+        self.assertEqual({"r": self.clock[0] + 3600}, cloud.run_cloud_until())
+        cloud.end_costs(self.pool, [self.instance.id])
+        self.assertEqual({}, cloud.run_cloud_until())
 
     def test_recent_cost_leaves_out_machines_older_than_four_weeks(self) -> None:
         self.assertIsNone(cloud.recent_cost())
@@ -351,7 +361,7 @@ class CostTests(unittest.TestCase):
 
     def test_an_unknown_price_is_said_and_stops_nothing(self) -> None:
         self.record(cloud.CloudError("denied"))
-        self.assertEqual({"r": "64 spot cores, price unknown"}, cloud.run_cost_texts())
+        self.assertEqual({"r": "64 spot cores, price unknown, until the run ends"}, cloud.run_cost_texts())
 
 
 class ScaleTests(unittest.TestCase):

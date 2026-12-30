@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from .cloud import BILL_SECONDS, cloud_pools, read_bill, recent_cost, refresh_bill, run_cost_texts, run_cost_usd
+from .cloud import BILL_SECONDS, cloud_pools, read_bill, recent_cost, refresh_bill, run_cloud_until, run_cost_texts, run_cost_usd
 from .core import *
 from .engine_names import with_versions
 from .reports import (
@@ -2337,10 +2337,21 @@ _HTML = r"""<!DOCTYPE html>
           : `Billed so far: ${usd(cost.billed)}. Credits paid ${usd(cost.billed - cost.paid)}, you ${usd(cost.paid)}.`}</div></div></div>`;
     }
 
+    function cloudUntilHtml(r, now = Date.now() / 1000) {
+      if (r.cloud_until == null) return '';
+      const until = Number(r.cloud_until);
+      const text = until ? `AWS until ${fmtClock(until)} · in ${fmtEta(Math.max(0, until - now))}` : 'AWS until the run ends';
+      return `<span class="run-time-separator">·</span><span class="run-elapsed" title="when the AWS workers are shut down">${esc(text)}</span>`;
+    }
+
+    function fmtClock(epoch) {
+      return new Date(epoch * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', hour12: false});
+    }
+
     function runCostHtml(r) {
       const usd = Number(r.cloud_usd);
       if (r.cloud_usd == null || !Number.isFinite(usd)) return '';
-      return `<span class="run-time-separator">·</span><span class="run-completion" title="AWS: ${attrEsc(r.cloud_cost || '')} (estimate, without VAT)">(${usd.toFixed(2)}$)</span>`;
+      return `<span class="run-time-separator">·</span><span class="run-completion" title="AWS: ${attrEsc(r.cloud_cost || '')} (estimate, without VAT)">(${usd.toFixed(2)}$)</span>${cloudUntilHtml(r)}`;
     }
 
     // A launch that failed is news, unlike a host limit: shown without opening the list.
@@ -3888,6 +3899,9 @@ def _compact_web_api_run(run: dict[str, Any]) -> dict[str, Any]:
     # Read now, not from the snapshot: a machine can outlive its run a little.
     if (cost := run_cost_texts().get(name)) is not None:
         compact["cloud_cost"], compact["cloud_usd"] = cost, run_cost_usd().get(name)
+        ends = run_cloud_until()
+        if name in ends:
+            compact["cloud_until"] = ends[name] or 0  # 0: with the run
     if isinstance(compact.get("comment"), str):
         compact["comment"] = with_versions(compact["comment"])
     if "progress_graph" in compact:
