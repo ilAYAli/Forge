@@ -12,11 +12,13 @@
 # All hosts build concurrently. --detach returns at once with a job id; poll it
 # with `forge jobs <id>` (or `forge jobs last --wait`).
 # A released version (0.1) stands for the commit its tag v0.1 names.
-# Usage: scripts/deploy_enyo.sh [<commit|version>] [--workers hosts] [--candidate|--reference] [--detach]
+# Usage: scripts/deploy_enyo.sh [<commit|version>] [--workers hosts] [--candidate|--reference] [--tune] [--detach]
+# --tune also builds enyo_<hash>_tune, whose search parameters are UCI options,
+# for forge spsa.
 set -euo pipefail
 
 usage() {
-    echo "Usage: $0 [<commit|version>] [--workers hosts] [--candidate|--reference] [--detach]" >&2
+    echo "Usage: $0 [<commit|version>] [--workers hosts] [--candidate|--reference] [--tune] [--detach]" >&2
     exit 1
 }
 
@@ -35,6 +37,7 @@ fi
 
 MODE="candidate"
 MODE_SET=0
+TUNE=0
 SH_ARGS=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -47,6 +50,10 @@ while [[ $# -gt 0 ]]; do
             [[ "$MODE_SET" -eq 0 ]] || usage
             MODE="${1#--}"
             MODE_SET=1
+            shift
+            ;;
+        --tune)
+            TUNE=1
             shift
             ;;
         --detach)
@@ -72,7 +79,7 @@ git log -1 --format='==> %h %s'
 engines_dir=\$HOME/assets/engines
 pending=\"\$engines_dir/.$MODE.pending\"
 existing=\"\$engines_dir/enyo_\$(git rev-parse --short HEAD)\"
-if [ -x \"\$existing\" ]; then
+if [ -x \"\$existing\" ] && { [ $TUNE -eq 0 ] || [ -x \"\${existing}_tune\" ]; }; then
     echo \"==> \$existing exists, skipping build\"
     ln -sfn \"\$existing\" \"\$engines_dir/$MODE\"
     rm -f \"\$pending\"
@@ -97,8 +104,11 @@ esac
 [ \"\$jobs\" -le \"\$threads\" ] || jobs=\$threads
 # If memory runs out, the build goes before a training or a game does.
 { echo 1000 > /proc/self/oom_score_adj; } 2>/dev/null || true
+# Commits from before the option always build it.
+tune=
+if [ $TUNE -ne 0 ] && grep -q -e --tune scripts/deploy.sh; then tune=--tune; fi
 # nproc, which deploy.sh asks, honours OMP_NUM_THREADS.
-if output=\$(OMP_NUM_THREADS=\$jobs nice -n 19 ./scripts/deploy.sh --$MODE 2>&1); then rc=0; else rc=\$?; fi
+if output=\$(OMP_NUM_THREADS=\$jobs nice -n 19 ./scripts/deploy.sh --$MODE \$tune 2>&1); then rc=0; else rc=\$?; fi
 printf '%s\\n' \"\$output\"
 if [ \"\$rc\" -ne 0 ]; then
     case \"\$output\" in

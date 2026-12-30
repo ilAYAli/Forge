@@ -94,7 +94,7 @@ class DeployScriptTests(unittest.TestCase):
         (bin_dir / "forge").write_text('#!/bin/bash\nsh -c "${@: -1}"\n')
         (bin_dir / "forge").chmod(0o755)
         (origin / "scripts").mkdir(parents=True)
-        (origin / "scripts" / "deploy.sh").write_text('#!/bin/bash\nmkdir -p build\necho "jobs=$OMP_NUM_THREADS"\necho x > build/enyo\n')
+        (origin / "scripts" / "deploy.sh").write_text('#!/bin/bash\n# --tune\nmkdir -p build\necho "jobs=$OMP_NUM_THREADS args=$*"\necho x > build/enyo\n')
         (origin / "scripts" / "deploy.sh").chmod(0o755)
         self.env = {**os.environ, "HOME": str(self.home), "PATH": f"{bin_dir}:{os.environ['PATH']}",
                     "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
@@ -111,9 +111,9 @@ class DeployScriptTests(unittest.TestCase):
         (self.engines / "candidate").symlink_to(self.engines / "enyo_old")
         time.sleep(0.05)
 
-    def deploy(self, limit: str | None = None) -> str:
+    def deploy(self, limit: str | None = None, *args: str) -> str:
         env = {**self.env, **({"FORGE_HOST_LIMIT": limit} if limit else {})}
-        result = subprocess.run(["bash", str(ROOT / "scripts/deploy_enyo.sh")], env=env, text=True, capture_output=True)
+        result = subprocess.run(["bash", str(ROOT / "scripts/deploy_enyo.sh"), *args], env=env, text=True, capture_output=True)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         return result.stdout
 
@@ -157,7 +157,16 @@ class DeployScriptTests(unittest.TestCase):
         self.assert_resolves("enyo_old")
 
     def test_limited_host_builds_within_its_limit(self) -> None:
-        self.assertIn("jobs=1\n", self.deploy("1"))
+        self.assertIn("jobs=1 ", self.deploy("1"))
+
+    def test_tuning_build_is_made_only_when_asked_for(self) -> None:
+        self.assertIn("args=--candidate\n", self.deploy())
+        self.assertIn("skipping build", self.deploy())
+        # The normal build alone does not make up for a missing tuning build.
+        self.assertIn("args=--candidate --tune\n", self.deploy(None, "--tune"))
+        (self.engines / f"{self.name}_tune").write_text("x")
+        (self.engines / f"{self.name}_tune").chmod(0o755)
+        self.assertIn("skipping build", self.deploy(None, "--tune"))
 
 
 if __name__ == "__main__":
