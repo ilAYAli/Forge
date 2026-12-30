@@ -364,6 +364,25 @@ class ScaleTests(unittest.TestCase):
                 self.assertEqual(lifetime is not None, expire.called)
         self.terminate.assert_not_called()
 
+    def test_for_ends_machines_that_were_started_without_it(self) -> None:
+        running = [self.instance("aaaa", "c7a.16xlarge", "t1"), self.instance("bbbb", "c7a.16xlarge", "t2")]
+        clock = [1000.0]
+
+        def sleep(seconds: float) -> None:
+            clock[0] += seconds
+
+        with mock.patch.object(cloud, "list_instances", return_value=running), \
+                mock.patch.object(cloud, "wants_home_build", return_value=True), \
+                mock.patch.object(cloud, "build_at_home", side_effect=cloud.CloudError("no build")), \
+                mock.patch.object(cloud, "free_vcpus", return_value=128), \
+                mock.patch.object(cloud, "launch") as launch, \
+                mock.patch.object(cloud.time, "time", side_effect=lambda: clock[0]), \
+                mock.patch.object(cloud.time, "sleep", side_effect=sleep):
+            cloud.scale(self.pool, "r", None, log=lambda _m: None, lifetime=600.0)
+        launch.assert_not_called()
+        self.assertEqual(1600.0, clock[0])
+        self.terminate.assert_called_once_with(self.pool, [item.id for item in running])
+
     def test_the_same_command_again_gives_more_time_and_no_more_machines(self) -> None:
         running = self.instance("aaaa", "c7a.16xlarge", "t1")
         clock, again = [1000.0], []

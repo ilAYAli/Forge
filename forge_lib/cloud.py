@@ -1525,7 +1525,9 @@ def _scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None
         clear_problems(run, pool.name)
     no_quota = f"no free {pool.market} quota in {pool.region}"
     request = note_request(run, pool.name)
-    if not requested_zero and wants_home_build(pool, run):
+    # aws:max with instances running starts none, so a failed build must not
+    # keep --for from ending them.
+    if not requested_zero and wants_home_build(pool, run) and not (cores is None and list_instances(pool, run)):
         # Before paying for an instance, and outside the run's lock: aws:0
         # has to get through meanwhile.
         check_tailnet(pool)
