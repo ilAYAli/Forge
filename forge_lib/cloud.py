@@ -1503,8 +1503,8 @@ def scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None]
 
     Instances started with a ``lifetime`` (seconds from launch) are removed
     when it ends; this call then lasts until that is done.  Instances the
-    run already has get the same deadline, later or sooner than before, and
-    ``aws:max --for 20m`` then starts no others.
+    run already has get the same deadline, later or sooner than before.
+    ``aws:max`` starts instances only for a run that has none.
     """
     try:
         ending: list[Instance] = []
@@ -1538,9 +1538,9 @@ def _scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None
     with run_lock(run):
         current = list_instances(pool, run)
         have = sum(types.get(item.type, {"cores": 0})["cores"] for item in current)
-        if cores is None and lifetime is not None and current:
-            # aws:max --for 20m again means 20 minutes more, not more machines;
-            # a number of cores (aws:256) asks for those.
+        if cores is None and current:
+            # aws:max allocates once. Again, it only moves the end (--for);
+            # a number of cores (aws:256) asks for more machines.
             cores = have
         if cores is None:
             vcpus_per_core = max(info["vcpus"] // max(1, info["cores"]) for info in types.values())

@@ -351,6 +351,19 @@ class ScaleTests(unittest.TestCase):
         self.assertEqual(100, sum(C7A[name]["cores"] for name in plan))
         self.assertEqual(plan[0], "c7a.16xlarge")
 
+    def test_max_never_adds_to_running_machines(self) -> None:
+        running = self.instance("aaaa", "c7a.16xlarge", "t1")
+        for lifetime in (None, 300.0, 3600.0):
+            with self.subTest(lifetime=lifetime), \
+                    mock.patch.object(cloud, "list_instances", return_value=[running]), \
+                    mock.patch.object(cloud, "free_vcpus", return_value=192), \
+                    mock.patch.object(cloud, "expire") as expire, \
+                    mock.patch.object(cloud, "launch") as launch:
+                self.assertEqual(0, cloud.scale(self.pool, "r", None, log=lambda _m: None, lifetime=lifetime))
+                launch.assert_not_called()
+                self.assertEqual(lifetime is not None, expire.called)
+        self.terminate.assert_not_called()
+
     def test_the_same_command_again_gives_more_time_and_no_more_machines(self) -> None:
         running = self.instance("aaaa", "c7a.16xlarge", "t1")
         clock, again = [1000.0], []
