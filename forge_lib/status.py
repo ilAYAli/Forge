@@ -2454,10 +2454,33 @@ def tasks_fields(summary: dict[str, Any]) -> list[str]:
         return [f"tasks={done}/{summary['tasks']}"]
     return [f"tasks={max(0, done - skipped)}/{summary['tasks']}", f"skipped={skipped}"]
 
+def cloud_end_eta(summary: dict[str, Any], field: str) -> str:
+    """The ETA when the run's cloud machines end before it does (--for): the rest goes at home speed."""
+    from .cloud import cost_records
+
+    match = ETA_FIELD_RE.match(field)
+    if not match or not any(match.groups()):
+        return field
+    live = [item for item in cost_records() if item["live"] and item.get("run") == summary.get("run")]
+    if not live or any(item["until"] is None for item in live):
+        return field
+    days, hours, minutes, seconds = (int(value or 0) for value in match.groups())
+    eta = float(days * 86400 + hours * 3600 + minutes * 60 + seconds)
+    left = max(0.0, max(item["until"] for item in live) - epoch())
+    cloud = {str(item["name"]) for item in live}
+    hosts = [worker_group_name(str(row.get("worker") or "")) for row in summary.get("active") or []
+             if row.get("state") != "stale"]
+    home = sum(host not in cloud for host in hosts)
+    if eta <= left or not home or home == len(hosts):
+        return field
+    # Each process plays about equally fast, at home and in the cloud.
+    return eta_field(left + (eta - left) * len(hosts) / home, estimated=field.startswith("eta~"))
+
+
 def run_display_fields(summary: dict[str, Any], *, corrected: bool = True) -> list[str]:
     counts = summary["counts"]
     progress = run_progress_fields(summary)
-    eta = [field for field in progress if is_eta_field(field)]
+    eta = [cloud_end_eta(summary, field) for field in progress if is_eta_field(field)]
     remaining = [field for field in progress if not is_eta_field(field)]
     ordered: list[str] = []
     # draw sits after the rate, apart from the elo statistics.

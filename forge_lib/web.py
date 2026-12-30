@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from .cloud import BILL_SECONDS, cloud_pools, read_bill, recent_cost, refresh_bill, run_cloud_until, run_cost_texts, run_cost_usd, run_usd_per_hour
+from .cloud import BILL_SECONDS, cloud_pools, cost_records, read_bill, recent_cost, refresh_bill, run_cloud_until, run_cost_texts, run_cost_usd, run_usd_per_hour, settle_costs
 from .core import *
 from .engine_names import with_versions
 from .reports import (
@@ -4027,16 +4027,26 @@ def _api_history(query: str) -> bytes:
     return json.dumps(payload, separators=(",", ":")).encode()
 
 
+_COST_CHECK_SECONDS = 120
+_COST_CHECKED = 0.0
+
+
 def _start_bill_refresh() -> None:
+    global _COST_CHECKED
+
     def refresh() -> None:
         with _BILL_LOCK:
             for pool in cloud_pools().values():
                 try:
+                    settle_costs(pool)  # AWS takes spot machines back without telling
                     refresh_bill(pool)
                 except Exception as exc:
                     print(f"aws bill: {exc}", file=sys.stderr)
 
-    if not _BILL_LOCK.locked() and time.time() - float(read_bill().get("asked_epoch") or 0) >= BILL_SECONDS:
+    now = time.time()
+    check = now - _COST_CHECKED >= _COST_CHECK_SECONDS and any(item["live"] for item in cost_records())
+    if not _BILL_LOCK.locked() and (check or now - float(read_bill().get("asked_epoch") or 0) >= BILL_SECONDS):
+        _COST_CHECKED = now
         threading.Thread(target=refresh, daemon=True).start()
 
 

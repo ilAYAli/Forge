@@ -347,6 +347,19 @@ class CostTests(unittest.TestCase):
         with mock.patch.object(status, "epoch", return_value=3840 + 6):
             self.assertAlmostEqual(10 / 60, status.recent_iteration_rate(path, 81), places=2)
 
+    def test_eta_counts_on_home_hosts_alone_after_the_machines_end(self) -> None:
+        from forge_lib import status
+
+        self.record({"SpotPriceHistory": [{"SpotPrice": "0.5"}]})
+        rows = [{"worker": f"aws-1#{i}"} for i in range(3)] + [{"worker": "pwa-llm#1"}]
+        summary = {"run": "r", "active": rows}
+        with mock.patch.object(status, "epoch", side_effect=lambda: self.clock[0]):
+            self.assertEqual("eta=1h00m", status.cloud_end_eta(summary, "eta=1h00m"))
+            cloud.set_deadline(self.pool, [self.instance], self.clock[0] + 1200, log=lambda _m: None)
+            # 20 minutes with all four, then the other 40 at a quarter of the speed.
+            self.assertEqual("eta=3h00m", status.cloud_end_eta(summary, "eta=1h00m"))
+            self.assertEqual("eta=10m00s", status.cloud_end_eta(summary, "eta=10m00s"))
+
     def test_recent_cost_leaves_out_machines_older_than_four_weeks(self) -> None:
         self.assertIsNone(cloud.recent_cost())
         self.record({"SpotPriceHistory": [{"SpotPrice": "0.5"}]})
