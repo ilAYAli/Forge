@@ -403,6 +403,27 @@ class ScaleTests(unittest.TestCase):
         # Its own shutdown moves along, with the grace on top.
         self.assertIn("shutdown -h +25", self.mocks[9].call_args.args[1])
 
+    def quota_errors(self, count: int, *, live: bool = True) -> tuple[int, object]:
+        error = cloud.CloudError("An error occurred (MaxSpotInstanceCountExceeded) when calling the RunInstances "
+                                 "operation: Max spot instance count exceeded")
+        started = [self.instance("aaaa", "c7a.16xlarge", "t")]
+        with mock.patch.object(cloud, "list_instances", return_value=[]), \
+                mock.patch.object(cloud, "free_vcpus", return_value=64), \
+                mock.patch.object(cloud, "clear_problems"), mock.patch.object(cloud, "set_problem") as problem, \
+                mock.patch.object(cloud, "run_is_live", return_value=live), \
+                mock.patch.object(cloud.time, "sleep"), \
+                mock.patch.object(cloud, "launch", side_effect=[error] * count + [started]) as launch:
+            try:
+                cloud.scale(self.pool, "r", None, log=lambda _m: None)
+            except cloud.CloudError:
+                pass
+        return launch.call_count, problem.called
+
+    def test_asks_again_while_the_last_runs_machines_count_against_the_quota(self) -> None:
+        self.assertEqual((4, False), self.quota_errors(3))
+        self.assertEqual((cloud.QUOTA_ATTEMPTS, True), self.quota_errors(50))
+        self.assertEqual((1, False), self.quota_errors(3, live=False))
+
     def launches(self, available: dict[str, int], cores: int | None, quota: int = 256):
         """Scale up at an AWS that has only these machines; returns what started and the problem noted."""
         def launch(_pool, names, _run, lifetime=None):

@@ -1497,6 +1497,13 @@ def expire(pool: Pool, run: str, instances: list[Instance], deadline: float, *,
     log(f"cloud: {run} {pool.name} time is up; terminated " + " ".join(item.name for item in live))
 
 
+# Instances of the run before count against the quota for a minute or two after
+# they were terminated.
+QUOTA_ERRORS = ("MaxSpotInstanceCountExceeded", "VcpuLimitExceeded")
+QUOTA_ATTEMPTS = 16
+QUOTA_RETRY_SECONDS = 20
+
+
 def scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None] = print,
           lifetime: float | None = None) -> int:
     """Bring a run's cloud capacity in this pool to ``cores`` (None: as much as the quota allows).
@@ -1508,7 +1515,20 @@ def scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None]
     """
     try:
         ending: list[Instance] = []
-        result = _scale(pool, run, cores, log=log, lifetime=lifetime, ending=ending)
+        for attempt in range(QUOTA_ATTEMPTS):
+            try:
+                result = _scale(pool, run, cores, log=log, lifetime=lifetime, ending=ending)
+                break
+            except CloudError as exc:
+                if attempt + 1 == QUOTA_ATTEMPTS or not any(code in str(exc) for code in QUOTA_ERRORS):
+                    raise
+            # Outside the run's lock: aws:0 has to get through meanwhile.
+            log(f"cloud: {run} {pool.name}: AWS still counts machines that are shutting down; asking again")
+            request = latest_request(run, pool.name)
+            time.sleep(QUOTA_RETRY_SECONDS)
+            if latest_request(run, pool.name) != request or not run_is_live(run):
+                log(f"cloud: {run} {pool.name}: the run ended or got another request meanwhile; not starting any")
+                return 0
         if ending:
             # Outside the run's lock: aws:0 and a later --for have to get through.
             expire(pool, run, ending, time.time(), log=log)
