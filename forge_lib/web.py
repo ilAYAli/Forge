@@ -56,7 +56,7 @@ _HTML = r"""<!DOCTYPE html>
              background: var(--bg); z-index: 10; font-size: 13px; }
     #dot { width: 8px; height: 8px; border-radius: 50%; background: var(--grn); flex-shrink: 0; }
     #dot.err { background: var(--red); }
-    #coord, #aws-cost { color: var(--dim); }
+    #coord { color: var(--dim); }
     #ts { color: var(--dim); margin-left: auto; }
     .top-btn { background: none; border: 1px solid var(--border); border-radius: 4px;
              color: var(--dim); font-family: var(--font); font-size: 11px;
@@ -353,6 +353,16 @@ _HTML = r"""<!DOCTYPE html>
     .limits { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr) max-content;
               column-gap: 18px; border: 1px solid rgba(212,168,34,.45); border-radius: 7px; background: #17150f;
               padding: 4px 14px; font-size: 13px; box-shadow: 0 6px 18px rgba(0,0,0,.5); }
+    .costs { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; column-gap: 18px;
+             border: 1px solid rgba(212,168,34,.45); border-radius: 7px; background: #17150f;
+             padding: 4px 14px; font-size: 13px; box-shadow: 0 6px 18px rgba(0,0,0,.5); }
+    .cost-row { display: contents; }
+    .cost-row > span { padding: 5px 0; white-space: nowrap; }
+    .cost-row + .cost-row > span { border-top: 1px solid #2a2618; }
+    .cost-when, .cost-note { color: var(--dim); }
+    .cost-run { overflow: hidden; text-overflow: ellipsis; }
+    .cost-usd { color: var(--yel); text-align: right; }
+    .cost-note { grid-column: 1 / -1; padding: 5px 0; border-top: 1px solid #2a2618; }
     .limit-row { display: contents; }
     .limit-row > span { padding: 5px 0; white-space: nowrap; }
     .limit-row + .limit-row > span { border-top: 1px solid #2a2618; }
@@ -396,7 +406,7 @@ _HTML = r"""<!DOCTYPE html>
     <nav class="top-tabs"><a class="top-tab active" href="/">runs</a><a class="top-tab" href="/reports/sprt">SPRT scores</a></nav>
     <div id="limits" class="limits-menu" hidden onclick="toggleLimitsMenu(event)"></div>
     <span id="coord"></span>
-    <span id="aws-cost"></span>
+    <div id="aws-cost" class="limits-menu" hidden onclick="this.classList.toggle('open')"></div>
     <span id="ts">Loading…</span>
     <button id="inactive" class="top-btn" type="button" onclick="toggleInactiveRuns()" title="Show or hide paginated run history">history on</button>
     <button id="restart" class="top-btn" type="button" onclick="restartWeb(this)" title="Restart this web server process">restart</button>
@@ -2312,6 +2322,20 @@ _HTML = r"""<!DOCTYPE html>
       return hosts.length ? `<div class="group-row" onclick="selectElementText(this)">${hosts.join(', ')}</div>` : '';
     }
 
+    function awsCostHtml(cost) {
+      const day = epoch => new Date(epoch * 1000).toLocaleDateString('en-GB', {day: 'numeric', month: 'short'});
+      const usd = value => `${Number(value).toFixed(2)}$`;
+      const row = (when, name, value) => `<div class="cost-row"><span class="cost-when">${esc(when)}</span>`
+        + `<span class="cost-run">${esc(name)}</span><span class="cost-usd">${esc(value)}</span></div>`;
+      const shown = cost.runs.slice(0, 15), rest = cost.runs.slice(15);
+      return `<button class="top-btn limits-btn" type="button">cost: ${usd(cost.usd)}</button>`
+        + `<div class="limits-pop"><div class="costs">`
+        + row('', `AWS, last ${cost.days} days`, usd(cost.usd))
+        + shown.map(run => row(day(run.started), run.run, usd(run.usd))).join('')
+        + (rest.length ? row('', `${rest.length} older runs`, usd(rest.reduce((sum, run) => sum + run.usd, 0))) : '')
+        + `<div class="cost-note">Estimate without VAT. Counted since ${esc(day(cost.since))}.</div></div></div>`;
+    }
+
     function runCostHtml(r) {
       const usd = Number(r.cloud_usd);
       if (r.cloud_usd == null || !Number.isFinite(usd)) return '';
@@ -2885,9 +2909,10 @@ _HTML = r"""<!DOCTYPE html>
         coord.title = coordinator;
         const cost = data.recent_cost;
         const costEl = document.getElementById('aws-cost');
-        costEl.textContent = cost ? `cost: ${Number(cost.usd).toFixed(2)}$` : '';
-        costEl.title = cost ? `AWS, last ${cost.days} days; counted since ${new Date(cost.since * 1000).toLocaleDateString()}`
-          + ' (estimate, without VAT)' : '';
+        const costHtml = cost ? awsCostHtml(cost) : '';
+        costEl.hidden = !cost;
+        // Only when it changed: replacing it closes the box under the mouse.
+        if (costEl.dataset.html !== costHtml) { costEl.dataset.html = costHtml; costEl.innerHTML = costHtml; }
         lastFetchTime = data.timestamp ?? Date.now()/1000;
         const lag = Math.round(Date.now()/1000 - lastFetchTime);
         document.getElementById('ts').textContent = new Date().toLocaleTimeString()

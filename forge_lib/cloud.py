@@ -467,9 +467,17 @@ def recent_cost() -> dict[str, Any] | None:
              if item["usd"] is not None and float(item["started_epoch"]) >= start]
     if not known:
         return None
+    runs: list[dict[str, Any]] = []
+    for item in sorted(known, key=lambda item: float(item["started_epoch"]), reverse=True):
+        name = str(item.get("run") or "")
+        row = next((row for row in runs if row["run"] == name), None)
+        if row is None:
+            row = {"run": name, "usd": 0.0}
+            runs.append(row)
+        row["usd"] += item["usd"]
+        row["started"] = float(item["started_epoch"])
     return {"usd": sum(item["usd"] for item in known), "days": COST_WINDOW_DAYS,
-            "since": min(float(item["started_epoch"]) for item in known),
-            "live": any(item["live"] for item in known)}
+            "since": min(float(item["started_epoch"]) for item in known), "runs": runs}
 
 
 def run_cost_usd() -> dict[str, float]:

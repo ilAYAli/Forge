@@ -327,6 +327,7 @@ class CostTests(unittest.TestCase):
         self.record({"SpotPriceHistory": [{"SpotPrice": "0.5"}]})
         self.clock[0] += 3600
         self.assertAlmostEqual(0.5, cloud.recent_cost()["usd"])
+        self.assertEqual([("r", 0.5)], [(row["run"], round(row["usd"], 3)) for row in cloud.recent_cost()["runs"]])
         self.clock[0] += 29 * 86400
         self.assertIsNone(cloud.recent_cost())
 
