@@ -23,8 +23,8 @@ from .core import read_json, write_json
 GAMES_DIR = Path("~/assets/training/selfplay")
 # The disk also holds the runs and the net trainings, which go first.
 MIN_FREE_BYTES = 20_000_000_000
-# Other engines that play Enyo's SPRTs; private bots are not to be kept.
-KEPT_ENGINE_RE = re.compile(r"(enyo_[0-9a-f]{7,40}(_tune)?|stockfish.*)$")
+# Public engines; the games of private bots are not to be kept.
+KEPT_ENGINE_RE = re.compile(r"(enyo_[0-9a-f]{7,40}(_tune)?|(stockfish|plentychess|berserk|reckless)(_.*)?)$")
 TERMINATION_RE = re.compile(rb'^\[Termination "([^"]*)"\]', re.MULTILINE)
 
 
