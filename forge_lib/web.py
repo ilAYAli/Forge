@@ -2533,6 +2533,12 @@ _HTML = r"""<!DOCTYPE html>
         ));
       }
 
+      if (r.cloud_cost) {
+        sections.push(makeSection(r.run, 'cloud', `aws: <b>${esc(r.cloud_cost)}</b>`, 'yel',
+          '<div class="group-row">Estimated from the price when each machine started, without VAT.</div>', false
+        ));
+      }
+
       if ((r.limits || []).length > 0) {
         sections.push(makeSection(r.run, 'limits',
           `limited: <b>${r.limits.length}</b>${cloudProblems(r.limits)}`, 'yel',
@@ -3797,6 +3803,7 @@ def _empty_status_payload(*, loading: bool, error: str | None) -> dict[str, Any]
 _WEB_API_RUN_FIELDS = {
     "commands",
     "correction",
+    "cloud_cost",
     "limits",
     "comment",
     "completed_at",

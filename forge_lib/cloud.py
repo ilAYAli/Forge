@@ -346,6 +346,83 @@ def instance_name(instance_id: str) -> str:
 def terminate(pool: Pool, ids: list[str]) -> None:
     if ids:
         aws(pool, "ec2", "terminate-instances", "--instance-ids", *ids)
+        end_costs(pool, ids)
+
+
+# --- What it costs -----------------------------------------------------------
+
+def spot_price(pool: Pool, instance_type: str, zone: str) -> float | None:
+    """USD per hour now. On-demand prices need a permission forge's user lacks."""
+    try:
+        data = aws(pool, "ec2", "describe-spot-price-history", "--instance-types", instance_type,
+                   "--availability-zone", zone, "--product-descriptions", "Linux/UNIX",
+                   "--start-time", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+        return float(data["SpotPriceHistory"][0]["SpotPrice"])
+    except (CloudError, OSError, subprocess.SubprocessError, LookupError, TypeError, ValueError):
+        return None
+
+
+def cost_path(pool: Pool, instance_id: str) -> Path:
+    return pool.state_dir / "costs" / f"{instance_id}.json"
+
+
+def record_cost(pool: Pool, instance: Instance, cores: int, zone: str) -> None:
+    """Note the machine and its price; a price is never worth losing the machine for."""
+    try:
+        path = cost_path(pool, instance.id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(path, {
+            "name": instance.name, "run": instance.run, "type": instance.type, "cores": cores,
+            "market": instance.lifecycle, "started_epoch": time.time(),
+            "usd_hour": spot_price(pool, instance.type, zone) if instance.lifecycle == "spot" else None,
+        })
+    except OSError:
+        pass
+
+
+def end_costs(pool: Pool, ids: list[str]) -> None:
+    for instance_id in ids:
+        path = cost_path(pool, instance_id)
+        try:
+            item = read_json(path)
+            write_json(path, {"ended_epoch": time.time(), **item})
+        except (OSError, ValueError, TypeError, SystemExit):
+            continue
+
+
+def cost_records() -> list[dict[str, Any]]:
+    """Every machine started, with ``usd`` so far; the estimate leaves out disk and address (under 1%)."""
+    records = []
+    for path in sorted((cache_dir() / "cloud" / "costs").glob("*.json")):
+        try:
+            item = read_json(path)
+            hours = (float(item.get("ended_epoch") or time.time()) - float(item["started_epoch"])) / 3600
+            price = item.get("usd_hour")
+            records.append({**item, "live": not item.get("ended_epoch"),
+                            "usd": None if price is None else hours * float(price)})
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, SystemExit):
+            continue
+    return records
+
+
+def cost_text(records: list[dict[str, Any]]) -> str:
+    """``64 spot cores, about $0.68/hour, $0.12 so far``, or the total once all have ended."""
+    known = [item for item in records if item["usd"] is not None]
+    total = f"${sum(item['usd'] for item in known):.2f}" if known else "price unknown"
+    live = [item for item in records if item["live"]]
+    if not live:
+        return f"about {total} in all" if known else total
+    cores = f"{sum(int(item['cores']) for item in live)} {'/'.join(sorted({str(item['market']) for item in live}))} cores"
+    if any(item["usd_hour"] is None for item in live):
+        return f"{cores}, price unknown"
+    return f"{cores}, about ${sum(float(item['usd_hour']) for item in live):.2f}/hour, {total} so far"
+
+
+def run_cost_texts() -> dict[str, str]:
+    runs: dict[str, list[dict[str, Any]]] = {}
+    for item in cost_records():
+        runs.setdefault(str(item.get("run") or ""), []).append(item)
+    return {run: cost_text(items) for run, items in runs.items()}
 
 
 # --- Coordinator-side setup --------------------------------------------------
@@ -672,6 +749,8 @@ def launch(pool: Pool, types: list[str], run: str, *, lifetime: float | None = N
                 aws(pool, "ec2", "create-tags", "--resources", instance.id, "--tags", f"Key=Name,Value={instance.name}",
                     parse=False)
                 launched.append(instance)
+                record_cost(pool, instance, instance_types(pool).get(instance_type, {}).get("cores", 0),
+                            (item.get("Placement") or {}).get("AvailabilityZone", ""))
     return launched
 
 
@@ -1637,6 +1716,11 @@ def _cmd_cloud(args: argparse.Namespace) -> int:
         pool = _pool()
         types = instance_types(pool)
         instances = list_instances(pool, states="pending,running,stopping,stopped,shutting-down")
+        month = time.strftime("%Y-%m")
+        spent = [item for item in cost_records()
+                 if time.strftime("%Y-%m", time.localtime(float(item["started_epoch"]))) == month]
+        if spent:
+            print(f"this month: {cost_text(spent)}")
         if not instances:
             print("no cloud workers")
             return 0

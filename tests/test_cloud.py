@@ -265,6 +265,37 @@ class SshConfTests(unittest.TestCase):
             self.assertIn("Host aws-22222222", text)
 
 
+class CostTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.clock = [1_000_000.0]
+        for patch in (mock.patch.object(cloud, "cache_dir", return_value=Path(temp.name)),
+                      mock.patch.object(cloud.time, "time", side_effect=lambda: self.clock[0])):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.pool = cloud.Pool(name="aws")
+        self.instance = cloud.Instance(id="i-1", name="aws-1", type="c7a.16xlarge", state="pending", run="r",
+                                       lifecycle="spot", launched="")
+
+    def record(self, answer) -> None:
+        with mock.patch.object(cloud, "aws", side_effect=[answer]):
+            cloud.record_cost(self.pool, self.instance, 64, "eu-north-1c")
+
+    def test_cost_grows_until_the_machine_is_terminated(self) -> None:
+        self.record({"SpotPriceHistory": [{"SpotPrice": "0.6801"}]})
+        self.clock[0] += 1800
+        self.assertEqual({"r": "64 spot cores, about $0.68/hour, $0.34 so far"}, cloud.run_cost_texts())
+        with mock.patch.object(cloud, "aws"):
+            cloud.terminate(self.pool, ["i-1"])
+        self.clock[0] += 7200
+        self.assertEqual({"r": "about $0.34 in all"}, cloud.run_cost_texts())
+
+    def test_an_unknown_price_is_said_and_stops_nothing(self) -> None:
+        self.record(cloud.CloudError("denied"))
+        self.assertEqual({"r": "64 spot cores, price unknown"}, cloud.run_cost_texts())
+
+
 class ScaleTests(unittest.TestCase):
     def setUp(self) -> None:
         self.pool = cloud.Pool(name="aws")

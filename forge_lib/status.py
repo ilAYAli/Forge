@@ -2534,9 +2534,14 @@ def print_run_status(
             summary for summary in filtered
             if collapse_inactive_failures and run_failed(summary) and run_active_count(summary) == 0
         ]
+        from .cloud import run_cost_texts
+
         runs_payload = []
+        cloud_costs = run_cost_texts()
         for item in filtered:
             run_payload = run_status_payload(item)
+            if str(item.get("run")) in cloud_costs:
+                run_payload["cloud_cost"] = cloud_costs[str(item.get("run"))]
             if run_current(item):
                 limits = run_limit_lines(item)
                 if limits:
@@ -6255,6 +6260,11 @@ def print_status_details(
             limits = [line.removeprefix("limited: ") for line in run_limit_lines(summary)]
     for text in limits or []:
         print(f"{indent}limited: {text}")
+    from .cloud import run_cost_texts
+
+    cost = summary.get("cloud_cost") or run_cost_texts().get(str(summary.get("run")))
+    if cost:
+        print(f"{indent}aws: {cost}")
     if show_done:
         print_status_group("done", summary["groups"]["done"], color_enabled=color_enabled, show_empty=show_empty, indent=indent)
     active_rows = [row for row in summary["active"] if row.get("state") != "stale"]
