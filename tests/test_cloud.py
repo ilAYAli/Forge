@@ -303,7 +303,7 @@ class CostTests(unittest.TestCase):
             self.assertAlmostEqual(0.25, run["cloud_usd"])
         self.assertNotIn("cloud_usd", web._compact_web_api_run({"run": "other"}))
         page = next(value for value in vars(web).values() if isinstance(value, str) and "function runCostHtml" in value)
-        script = page[page.index("    function cloudUntilHtml"):page.index("    // A launch that failed is news")]
+        script = page[page.index("    function cloudUntilHtml"):page.index("    // The page is redrawn every few")]
         node = shutil.which("node")
         if node:
             shown = subprocess.run([node, "-e", "const attrEsc=String,esc=String,fmtEta=String;" + script
@@ -359,6 +359,39 @@ class CostTests(unittest.TestCase):
             # 20 minutes with all four, then the other 40 at a quarter of the speed.
             self.assertEqual("eta=3h00m", status.cloud_end_eta(summary, "eta=1h00m"))
             self.assertEqual("eta=10m00s", status.cloud_end_eta(summary, "eta=10m00s"))
+
+    def test_the_aws_menu_runs_the_worker_set_command(self) -> None:
+        from forge_lib import web
+
+        done = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        with mock.patch.object(web, "_run_web_cli", return_value=done) as cli:
+            for value, command in (("20", ["aws:max", "r-1", "--for", "20m"]), ("done", ["aws:max", "r-1"]),
+                                   ("stop", ["aws:0", "r-1"])):
+                web._run_aws_command("r-1", value)
+                self.assertEqual(["worker", "set", *command], cli.call_args.args[0])
+            cli.reset_mock()
+            for run, value in (("r-1", "600"), ("r-1", ""), ("", "20"), ("--own", "20")):
+                with self.assertRaises(ValueError):
+                    web._run_aws_command(run, value)
+            cli.assert_not_called()
+
+    def test_another_sites_page_cannot_start_machines(self) -> None:
+        import io
+        from email.message import Message
+
+        from forge_lib import web
+
+        body = b'{"cmd": "aws", "run": "r", "value": "60"}'
+        for content_type, calls in (("text/plain", 0), ("application/json", 1)):
+            handler = web._Handler.__new__(web._Handler)
+            handler.path, handler.headers, handler.rfile = "/api/cmd", Message(), io.BytesIO(body)
+            handler.headers["Content-Type"], handler.headers["Content-Length"] = content_type, str(len(body))
+            done = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+            with mock.patch.object(web, "_run_aws_command", return_value=done) as command, \
+                    mock.patch.object(handler, "_respond") as respond:
+                handler.do_POST()
+            self.assertEqual(calls, command.call_count)
+            self.assertEqual(200 if calls else 400, respond.call_args.args[0])
 
     def test_recent_cost_leaves_out_machines_older_than_four_weeks(self) -> None:
         self.assertIsNone(cloud.recent_cost())

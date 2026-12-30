@@ -83,6 +83,10 @@ _HTML = r"""<!DOCTYPE html>
 
     /* run card */
     .run { border: 1px solid var(--border); border-radius: 7px; overflow: hidden; }
+    .aws-menu .actions-list { min-width: 170px; }
+    .aws-menu .act { display: flex; justify-content: space-between; gap: 14px; }
+    .aws-menu .act.chosen { color: var(--text); border-color: var(--dim); }
+    .run-actions { display: flex; gap: 6px; }
     .run:has(.actions-menu[open]) { overflow: visible; position: relative; z-index: 30; }
     .run.current { border-color: rgba(77,179,106,.4); border-width: 2px; }
     .run.stopping { border-color: rgba(200,142,74,.65); }
@@ -2366,6 +2370,57 @@ _HTML = r"""<!DOCTYPE html>
       return `<span class="run-time-separator">·</span><span class="run-completion" title="${whole ? 'AWS cost now / whole run at this speed: ' : 'AWS: '}${attrEsc(r.cloud_cost || '')} (without VAT)">(${dollars(usd)}${whole}$)</span>${cloudUntilHtml(r)}`;
     }
 
+    // The page is redrawn every few seconds: what is open or just asked for is kept here.
+    let awsMenuOpen = '';
+    const awsAsked = {};
+
+    function awsMenuHtml(r, runArg, now = Date.now() / 1000) {
+      if (!['sprt', 'spsa'].includes(String(r.kind || '').toLowerCase())) return '';
+      const running = r.cloud_until != null;
+      const asked = awsAsked[r.run];
+      if (asked && (now - asked.at > 240 || (asked.value === 'stop' ? !running : running && now - asked.at > 15))) delete awsAsked[r.run];
+      const price = seconds => running && r.cloud_usd_hour != null && r.full_eta_s != null
+        ? `<span title="AWS cost of the whole run">~${dollars(Number(r.cloud_usd) + Number(r.cloud_usd_hour) * Math.min(seconds, r.full_eta_s) / 3600)}$</span>` : '';
+      const item = (value, label, seconds, extra = '') =>
+        `<button class="act${extra}" onclick="event.stopPropagation();awsCmd('${runArg}','${value}')"><span>${label}</span>${price(seconds)}</button>`;
+      const items = [10, 20, 30, 40, 50, 60].map(m => item(String(m), `${m} min`, m * 60));
+      items.push(item('done', 'until done', Infinity, running && !Number(r.cloud_until) ? ' chosen' : ''));
+      if (running) items.push(`<button class="act stop" onclick="event.stopPropagation();awsCmd('${runArg}','stop')">stop now</button>`);
+      const title = running ? 'when the AWS workers stop, counted from now; adds none' : 'start AWS workers for this long';
+      return `<details class="actions-menu aws-menu"${awsMenuOpen === r.run ? ' open' : ''} onclick="event.stopPropagation()"
+        ontoggle="awsMenuOpen = this.open ? '${runArg}' : (awsMenuOpen === '${runArg}' ? '' : awsMenuOpen)">
+        <summary title="${title}">${awsAsked[r.run] ? `aws: ${esc(awsAsked[r.run].label)}…` : 'aws'}</summary><div class="actions-list">${items.join('')}</div></details>`;
+    }
+
+    async function awsCmd(run, value) {
+      const label = value === 'stop' ? 'stopping' : value === 'done' ? 'until done' : `${value} min`;
+      awsAsked[run] = {value, label, at: Date.now() / 1000};
+      awsMenuOpen = '';
+      document.querySelectorAll('.aws-menu[open]').forEach(menu => { menu.open = false; });
+      let error = '';
+      try {
+        const res = await fetch('/api/cmd', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({run, cmd: 'aws', value}),
+        });
+        const data = await res.json();
+        if (!data.ok) error = (data.stderr || data.error || 'command failed').trim();
+      } catch(e) {
+        error = e.message;
+      }
+      if (error) delete awsAsked[run];
+      await refresh();
+      if (error) {  // after refresh, which clears it
+        document.getElementById('err').style.display = 'block';
+        document.getElementById('err').textContent = error;
+      }
+    }
+
+    document.addEventListener('click', () => {
+      document.querySelectorAll('.aws-menu[open]').forEach(menu => { menu.open = false; });
+    });
+
     // A launch that failed is news, unlike a host limit: shown without opening the list.
     function cloudProblems(limits) {
       return (limits || []).filter(text => String(text).includes('(cloud launch'))
@@ -2544,7 +2599,7 @@ _HTML = r"""<!DOCTYPE html>
           <span class="run-time-separator">·</span><span class="run-elapsed" title="elapsed">${esc(timing.elapsed)}</span>
           ${etaCompletion ? `<span class="run-time-separator">·</span><span class="run-completion" title="estimated completion" data-etas="${etaSeconds}">${esc(etaCompletion)}</span>` : ''}${runCostHtml(r, isCurrent ? etaSeconds : null)}</span>
           <span class="run-spacer"></span>
-          <div class="run-actions">${actionsMenu}</div>
+          <div class="run-actions">${isCurrent ? awsMenuHtml(r, runArg) : ''}${actionsMenu}</div>
           <span class="badge ${state}">${stateLabel}</span>
         </div>
         ${meta}
@@ -3868,6 +3923,7 @@ _WEB_API_RUN_FIELDS = {
     "display",
     "done",
     "fail",
+    "full_eta_s",
     "kind",
     "pending",
     "progress_graph",
@@ -4269,6 +4325,25 @@ def _schedule_web_restart(server: ThreadingHTTPServer) -> None:
     thread = threading.Thread(target=_shutdown_web_after_response, args=(server,), daemon=True)
     thread.start()
 
+_AWS_CHOICES = {
+    **{str(minutes): ["aws:max", "--for", f"{minutes}m"] for minutes in range(10, 61, 10)},
+    "done": ["aws:max"],
+    "stop": ["aws:0"],
+}
+
+
+def _run_aws_command(run: str, value: str) -> subprocess.CompletedProcess[str]:
+    if value not in _AWS_CHOICES:
+        raise ValueError(f"aws: unknown choice: {value}")
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*", run):
+        raise ValueError("aws: a run is needed")  # without one the command picks a run itself
+    entry, *options = _AWS_CHOICES[value]
+    result = _run_web_cli(["worker", "set", entry, run, *options])
+    if result.returncode == 0:
+        _invalidate_status_cache()
+    return result
+
+
 def _run_api_command(run: str, cmd: str, *, server: ThreadingHTTPServer | None = None) -> subprocess.CompletedProcess[str]:
     if cmd == "restart-web":
         if server is None:
@@ -4309,7 +4384,13 @@ class _Handler(BaseHTTPRequestHandler):
                 req = json.loads(self.rfile.read(length))
                 cmd = str(req["cmd"])
                 run = str(req.get("run", ""))
-                result = _run_api_command(run, cmd, server=self.server)
+                if cmd == "aws":
+                    # It costs money: another site's page can post here, but not as JSON.
+                    if self.headers.get_content_type() != "application/json":
+                        raise ValueError("aws: JSON only")
+                    result = _run_aws_command(run, str(req.get("value", "")))
+                else:
+                    result = _run_api_command(run, cmd, server=self.server)
                 body = json.dumps({
                     "ok": result.returncode == 0,
                     "stdout": result.stdout,

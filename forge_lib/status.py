@@ -2154,6 +2154,8 @@ def run_status_payload(summary: dict[str, Any]) -> dict[str, Any]:
         "pending": counts["pending"],
         "fail": counts["fail"],
         "stale": counts["stale"],
+        # At today's speed; the eta shown also counts on cloud machines that end earlier.
+        "full_eta_s": run_eta_seconds(summary),
         "display": {
             "title": run_title(summary),
             "description": run_description_field(summary),
