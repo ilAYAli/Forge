@@ -309,6 +309,8 @@ class ScaleTests(unittest.TestCase):
             mock.patch.object(cloud, "check_tailnet"),
             mock.patch.object(cloud, "check_engines"),
             mock.patch.object(cloud, "check_ssh_capacity"),
+            mock.patch.object(cloud, "ssh"),
+            mock.patch.object(cloud, "cache_dir", return_value=Path(self.enterContext(tempfile.TemporaryDirectory()))),
         ]
         self.mocks = [patch.start() for patch in patches]
         for patch in patches:
@@ -329,6 +331,26 @@ class ScaleTests(unittest.TestCase):
         plan = [name for call in launch.call_args_list for name in call.args[1]]
         self.assertEqual(100, sum(C7A[name]["cores"] for name in plan))
         self.assertEqual(plan[0], "c7a.16xlarge")
+
+    def test_the_same_command_again_gives_more_time_and_no_more_machines(self) -> None:
+        running = self.instance("aaaa", "c7a.16xlarge", "t1")
+        clock, again = [1000.0], []
+
+        def sleep(seconds: float) -> None:
+            clock[0] += seconds
+            if clock[0] >= 1600 and not again:
+                # A second terminal, ten minutes into the first command's wait.
+                again.append(clock[0])
+                with mock.patch.object(cloud, "expire"):
+                    cloud.scale(self.pool, "r", None, log=lambda _m: None, lifetime=1200.0)
+
+        with mock.patch.object(cloud, "list_instances", return_value=[running]),                 mock.patch.object(cloud, "free_vcpus", return_value=192),                 mock.patch.object(cloud, "launch") as launch,                 mock.patch.object(cloud.time, "time", side_effect=lambda: clock[0]),                 mock.patch.object(cloud.time, "sleep", side_effect=sleep):
+            cloud.scale(self.pool, "r", None, log=lambda _m: None, lifetime=1200.0)
+        launch.assert_not_called()
+        self.assertEqual(again[0] + 1200, clock[0])
+        self.terminate.assert_called_once_with(self.pool, [running.id])
+        # Its own shutdown moves along, with the grace on top.
+        self.assertIn("shutdown -h +25", self.mocks[9].call_args.args[1])
 
     def launches(self, available: dict[str, int], cores: int | None, quota: int = 256):
         """Scale up at an AWS that has only these machines; returns what started and the problem noted."""

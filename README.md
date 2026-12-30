@@ -601,7 +601,9 @@ fewest instances that cover `N` (64 cores is one `c7a.16xlarge`, 80 is a
 that uses the default workers, labeling included, so it is off by default.
 
 `forge worker set aws:max --for 20m` removes the instances it starts 20 minutes
-after launch, boot and engine builds included.
+after launch, boot and engine builds included. Given again while they run, it
+gives them 20 minutes from now and starts no others; `aws:N --for 20m` also adds
+cores up to `N`.
 
 An SPSA run takes more workers while it runs, cloud or not: `worker set` adds
 shards for them. The tuning and its number of games stay the same; it finishes

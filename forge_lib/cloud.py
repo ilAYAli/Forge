@@ -1433,11 +1433,45 @@ def latest_request(run: str, pool_name: str) -> str:
         return ""
 
 
+def deadline_path(pool: Pool, instance_id: str) -> Path:
+    return pool.state_dir / "deadlines" / instance_id
+
+
+def set_deadline(pool: Pool, instances: list[Instance], deadline: float, *,
+                 log: Callable[[str], None], reschedule: bool = False) -> None:
+    """Note when these instances are to end; a later request replaces an earlier one.
+
+    ``reschedule`` also moves the shutdown each running instance has set for
+    itself, or it would still stop at the time it was started with.
+    """
+    for instance in instances:
+        path = deadline_path(pool, instance.id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(str(deadline), encoding="utf-8")
+        if reschedule:
+            minutes = min(pool.max_hours * 60,
+                          max(1, math.ceil((deadline - time.time()) / 60)) + LIFETIME_GRACE_MINUTES)
+            try:
+                ssh(instance.name, f"sudo -n shutdown -c; sudo -n shutdown -h +{minutes}", timeout=60)
+            except (CloudError, OSError, subprocess.SubprocessError) as exc:
+                log(f"{instance.name}: its own shutdown was not moved, it may stop sooner: {exc}")
+
+
+def instance_deadline(pool: Pool, instance_id: str, default: float) -> float:
+    try:
+        return float(deadline_path(pool, instance_id).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
 def expire(pool: Pool, run: str, instances: list[Instance], deadline: float, *,
            log: Callable[[str], None]) -> None:
-    """Remove the instances of a ``--for`` request at its deadline, unless they are gone already."""
+    """Remove the instances of a ``--for`` request at its deadline, unless they are gone already.
+
+    The deadline is read again all the time: a later ``--for`` moves it.
+    """
     ids = {item.id for item in instances}
-    while (left := deadline - time.time()) > 0:
+    while (left := max(instance_deadline(pool, item, deadline) for item in ids) - time.time()) > 0:
         time.sleep(min(60.0, left))
     with run_lock(run):
         live = [item for item in list_instances(pool, run) if item.id in ids]
@@ -1450,6 +1484,7 @@ def expire(pool: Pool, run: str, instances: list[Instance], deadline: float, *,
             terminate(pool, [item.id for item in live])
         for instance in live:
             set_ssh_host(instance.name, None)
+            deadline_path(pool, instance.id).unlink(missing_ok=True)
         forget_hosts(run, {item.name for item in live})
     log(f"cloud: {run} {pool.name} time is up; terminated " + " ".join(item.name for item in live))
 
@@ -1460,18 +1495,23 @@ def scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None]
 
     Instances started with a ``lifetime`` (seconds from launch) are removed
     when it ends; this call then lasts until that is done.  Instances the
-    run already has get the same deadline, so ``aws:max --for 20m`` after
-    ``aws:max`` ends them too.
+    run already has get the same deadline, later or sooner than before, and
+    ``aws:max --for 20m`` then starts no others.
     """
     try:
-        return _scale(pool, run, cores, log=log, lifetime=lifetime)
+        ending: list[Instance] = []
+        result = _scale(pool, run, cores, log=log, lifetime=lifetime, ending=ending)
+        if ending:
+            # Outside the run's lock: aws:0 and a later --for have to get through.
+            expire(pool, run, ending, time.time(), log=log)
+        return result
     except (CloudError, OSError, subprocess.SubprocessError) as exc:
         set_problem(run, pool.name, str(exc))
         raise
 
 
 def _scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None],
-           lifetime: float | None = None) -> int:
+           lifetime: float | None = None, ending: list[Instance]) -> int:
     requested_zero = cores == 0
     if requested_zero:
         clear_problems(run, pool.name)
@@ -1490,6 +1530,10 @@ def _scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None
     with run_lock(run):
         current = list_instances(pool, run)
         have = sum(types.get(item.type, {"cores": 0})["cores"] for item in current)
+        if cores is None and lifetime is not None and current:
+            # aws:max --for 20m again means 20 minutes more, not more machines;
+            # a number of cores (aws:256) asks for those.
+            cores = have
         if cores is None:
             vcpus_per_core = max(info["vcpus"] // max(1, info["cores"]) for info in types.values())
             cores = have + free_vcpus(pool) // vcpus_per_core
@@ -1519,7 +1563,8 @@ def _scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None
                 + (f"; ending {' '.join(item.name for item in current)} at "
                    f"{time.strftime('%H:%M', time.localtime(deadline))}" if deadline is not None and current else ""))
             if deadline is not None and current:
-                expire(pool, run, current, deadline, log=log)
+                set_deadline(pool, current, deadline, log=log, reschedule=True)
+                ending.extend(current)
             return 0
         vcpus_per_core = max(info["vcpus"] // max(1, info["cores"]) for info in types.values())
         available = free_vcpus(pool) // vcpus_per_core
@@ -1553,7 +1598,9 @@ def _scale(pool: Pool, run: str, cores: int | None, *, log: Callable[[str], None
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(launched))) as executor:
         results = list(executor.map(lambda item: bring_up(pool, item, run, log=log), launched))
     if deadline is not None and (current or any(results)):
-        expire(pool, run, current + launched, deadline, log=log)
+        set_deadline(pool, launched, deadline, log=log)
+        set_deadline(pool, current, deadline, log=log, reschedule=True)
+        ending.extend(current + launched)
     return 0 if all(results) else 1
 
 
