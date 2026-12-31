@@ -3663,6 +3663,7 @@ def interruptible_coordinator_command(
         f"python3 -c {shlex.quote(reset_sigint_exec)} forge {shell_join(command)}"
     )
     remote = (
+        f"{NORMAL_PRIORITY}"
         "command -v forge >/dev/null 2>&1 || "
         "{ echo 'forge not found in PATH on coordinator' >&2; exit 127; }; "
         f"pid_file={shlex.quote(pid_file)}; rm -f \"$pid_file\"; "

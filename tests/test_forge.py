@@ -18735,6 +18735,21 @@ console.log(JSON.stringify(orderDashboardRuns([
                 result = subprocess.run([shell, "-c", script], capture_output=True, text=True, timeout=30)
                 self.assertEqual(str(os.getpriority(os.PRIO_PROCESS, 0)), result.stdout.strip(), result.stderr)
 
+    @unittest.skipUnless(shutil.which("zsh"), "needs zsh")
+    def test_coordinator_command_keeps_normal_priority_in_zsh(self) -> None:
+        sent: list[str] = []
+        with mock.patch("forge_lib.workers.run_interruptible_coordinator_process",
+                        side_effect=lambda _host, remote, _pid_file: sent.append(remote)):
+            forge.interruptible_coordinator_command("host", "/runs", ["start"])
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "forge"
+            fake.write_text("#!/bin/sh\nps -o ni= -p $$\n", encoding="utf-8")
+            fake.chmod(0o755)
+            env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "HOME": tmp}
+            script = sent[0].replace("exec env ", f"PATH={tmp}:$PATH exec env ")
+            result = subprocess.run(["zsh", "-c", script], capture_output=True, text=True, timeout=30, env=env)
+        self.assertEqual(str(os.getpriority(os.PRIO_PROCESS, 0)), result.stdout.strip(), result.stderr)
+
     def test_a_run_is_refused_at_lowered_priority(self) -> None:
         from forge_lib import cli
 
