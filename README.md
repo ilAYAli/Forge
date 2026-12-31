@@ -220,6 +220,19 @@ forge sprt --candidate ... --reference stockfish --tc 10+0.1 --candidate-tc 60+0
 Such results are recorded with both clocks (`60+0.6 vs 10+0.1`, candidate
 first).
 
+## Self-Play Games For Training Data
+
+```sh
+forge run datagen --engine ~/assets/engines/enyo_f09a730 --net ~/assets/nets/NET.nn \
+    --book ~/starts.epd --openings 1000000
+```
+
+`datagen` plays one fixed-node game (`--nodes`, default 5000) from each
+position of the EPD file, in file order; `--first N` continues after the N
+positions an earlier run played. `selfplay` plays every opening twice with
+colours swapped, which at fixed nodes and with the same engine on both sides
+gives nearly the same game twice. The PGNs hold moves and result only.
+
 ## Training On A GPU Host
 
 ```sh

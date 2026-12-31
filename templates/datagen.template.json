@@ -1,0 +1,128 @@
+{
+  "schema": "forge.template.v1",
+  "name": "datagen",
+  "kind": "datagen",
+  "description": "Play one fixed-node game from every position of {book_name}, for training data",
+  "resources": {
+    "timing": "fixed",
+    "threads": "1",
+    "memory_mb": "2*({hash}+64)+64"
+  },
+  "run_name": "datagen-{engine_stem}-{openings}-{timestamp}",
+  "work_dir": "~",
+  "materialize_inputs": true,
+  "requirements": {
+    "python_min": "3.11",
+    "git_min": "2.38",
+    "repos": [
+      {
+        "name": "fastchess",
+        "url": "https://github.com/Disservin/fastchess.git",
+        "path": "~/.cache/forge/tools/fastchess/3de44228aec904e688a4ad71c554eb9d461a5a2a",
+        "remote": "origin",
+        "commit": "3de44228aec904e688a4ad71c554eb9d461a5a2a",
+        "allow_untracked": true,
+        "build_timeout_s": 900,
+        "install_timeout_s": 120,
+        "probe_timeout_s": 30,
+        "build": [
+          "make -j build=release"
+        ],
+        "probe": [
+          "./fastchess -version | grep fastchess"
+        ]
+      }
+    ],
+    "commands": [
+      {
+        "name": "fastchess",
+        "path": "{fastchess}",
+        "timeout_s": 20
+      },
+      {
+        "name": "engine",
+        "path": "{engine}",
+        "command": "printf '%s\\n' uci quit | {engine}",
+        "contains": "uciok",
+        "timeout_s": 900
+      }
+    ],
+    "inputs": [
+      {
+        "name": "book",
+        "path": "{book}"
+      },
+      {
+        "name": "net",
+        "path": "{net}"
+      }
+    ]
+  },
+  "parameters": {
+    "engine": {
+      "required": true,
+      "local_default": true,
+      "path_context": "shared_home",
+      "executable": true,
+      "help": "UCI engine executable at a common home-relative worker path"
+    },
+    "book": {
+      "required": true,
+      "local_default": true,
+      "path_context": "shared_home",
+      "help": "EPD file of start positions, in the order to play them"
+    },
+    "net": {
+      "required": true,
+      "local_default": true,
+      "path_context": "shared_home",
+      "help": "NNUE net loaded explicitly into both self-play engines"
+    },
+    "openings": {
+      "type": "int",
+      "required": true,
+      "help": "Positions to play, one game each; no more than the file has after --first"
+    },
+    "first": {
+      "type": "int",
+      "default": 0,
+      "help": "Zero-based position to start from; a later run continues where one stopped"
+    },
+    "chunk": {
+      "type": "int",
+      "default": 400,
+      "help": "Games per task"
+    },
+    "nodes": {
+      "type": "int",
+      "default": 5000,
+      "help": "Fixed node budget per move"
+    },
+    "hash": {
+      "type": "int",
+      "default": 16,
+      "help": "Hash size in MiB for each engine process"
+    },
+    "fastchess": {
+      "default": "~/.cache/forge/tools/fastchess/3de44228aec904e688a4ad71c554eb9d461a5a2a/fastchess",
+      "path_context": "shared_home",
+      "help": "Fastchess executable"
+    }
+  },
+  "task": {
+    "split": {
+      "total": "openings",
+      "shard": "chunk",
+      "unit": "openings",
+      "start": "first"
+    },
+    "prefix": "datagen",
+    "label": "datagen:{shard}",
+    "output": "{output_dir}/{task_name}.pgn",
+    "command": "{fastchess_shell} -engine cmd={engine_shell} name=engine-a option.Hash={hash} option.Threads=1 option.nnue_file={net_shell} -engine cmd={engine_shell} name=engine-b option.Hash={hash} option.Threads=1 option.nnue_file={net_shell} -each tc=inf nodes={nodes} proto=uci restart=off -rounds {shard} -games 1 -recover -openings file={book_shell} format=epd order=sequential start=$(({shard_start} + 1)) -concurrency 1 -pgnout file=\"{output_dir}/{task_name}.pgn\" notation=uci append=false min=true -output format=fastchess",
+    "progress": {
+      "unit": "games",
+      "log_regex": "Games:\\s+(?P<done>\\d+),\\s+Wins:\\s+(?P<wins>\\d+),\\s+Losses:\\s+(?P<losses>\\d+),\\s+Draws:\\s+(?P<draws>\\d+)"
+    }
+  }
+}
