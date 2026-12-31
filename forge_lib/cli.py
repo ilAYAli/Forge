@@ -1218,6 +1218,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.command_help["label"] = "Run the labeling template."
     return parser
 
+def refuse_lowered_priority(command: str | None) -> None:
+    """A local worker inherits this process's CPU priority and cannot raise it."""
+    lowered = os.getpriority(os.PRIO_PROCESS, 0)
+    if command in {"run", "start", "resume", "move"} and lowered > 0:
+        raise SystemExit(
+            f"forge {command}: this shell runs at nice {lowered}, and the run's games would too. "
+            "zsh lowers jobs started with &: run it in the foreground, or `setopt NO_BG_NICE` first."
+        )
+
+
 def main() -> int:
     parser = build_parser()
     if len(sys.argv) == 1:
@@ -1271,6 +1281,7 @@ def main() -> int:
         coordinator_result = dispatch_to_coordinator(args, argv)
         if coordinator_result is not None:
             return coordinator_result
+        refuse_lowered_priority(getattr(args, "subcommand", None))
         return int(args.func(args))
     except KeyboardInterrupt:
         print("interrupted", file=sys.stderr, flush=True)

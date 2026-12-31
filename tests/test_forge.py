@@ -18727,6 +18727,24 @@ console.log(JSON.stringify(orderDashboardRuns([
             self.assertTrue((cache / "forge_lib" / "__init__.py").exists())
             self.assertTrue((cache / "manifest.json").exists())
 
+    @unittest.skipUnless(shutil.which("zsh") and shutil.which("setsid"), "needs zsh and setsid")
+    def test_managed_remote_script_keeps_normal_priority_in_zsh(self) -> None:
+        script = forge.managed_remote_script("ps -o ni= -p $$")
+        for shell in ("zsh", "sh"):
+            with self.subTest(shell=shell):
+                result = subprocess.run([shell, "-c", script], capture_output=True, text=True, timeout=30)
+                self.assertEqual(str(os.getpriority(os.PRIO_PROCESS, 0)), result.stdout.strip(), result.stderr)
+
+    def test_a_run_is_refused_at_lowered_priority(self) -> None:
+        from forge_lib import cli
+
+        with mock.patch("os.getpriority", return_value=5):
+            with self.assertRaisesRegex(SystemExit, "nice 5"):
+                cli.refuse_lowered_priority("run")
+            cli.refuse_lowered_priority("status")
+        with mock.patch("os.getpriority", return_value=0):
+            cli.refuse_lowered_priority("run")
+
     def test_managed_remote_script_cleans_child_process_group(self) -> None:
         script = forge.managed_remote_script("sleep 60")
 

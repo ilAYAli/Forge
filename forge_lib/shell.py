@@ -3,6 +3,7 @@ from __future__ import annotations
 from .core import *
 from .manifest import SCHEMA
 from .workers import (
+    NORMAL_PRIORITY,
     run_worker_shell,
     sync_inputs_to_worker,
     worker_host,
@@ -261,7 +262,7 @@ def detached_launch_script(job_id: str, command: str) -> str:
     quoted = shlex.quote(runner)
     return (
         f"d={remote_sh_job_dir(job_id)}; export d; mkdir -p \"$d\"; "
-        "if command -v setsid >/dev/null 2>&1; then "
+        f"{NORMAL_PRIORITY}if command -v setsid >/dev/null 2>&1; then "
         f"setsid sh -c {quoted} </dev/null >\"$d/log\" 2>&1 & "
         f"else nohup sh -c {quoted} </dev/null >\"$d/log\" 2>&1 & fi; "
         "echo started"

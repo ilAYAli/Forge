@@ -778,12 +778,15 @@ def is_local_worker(worker: dict[str, Any]) -> bool:
 def worker_python(worker: dict[str, Any]) -> str:
     return str(worker.get("python") or "python3")
 
+# zsh, the login shell on the hosts, starts background jobs at nice 5.
+NORMAL_PRIORITY = '[ -z "${ZSH_VERSION:-}" ] || unsetopt BG_NICE; '
+
 def managed_remote_script(script: str) -> str:
     remote_path = "PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; export PATH; "
     quoted = shlex.quote(remote_path + script)
     cleanup = "kill -TERM -$pid 2>/dev/null; sleep 1; kill -KILL -$pid 2>/dev/null"
     return (
-        "if command -v setsid >/dev/null 2>&1; then "
+        f"{NORMAL_PRIORITY}if command -v setsid >/dev/null 2>&1; then "
         f"setsid sh -lc {quoted} & pid=$!; "
         f"trap '{cleanup}' INT TERM HUP; "
         "wait $pid; rc=$?; trap - INT TERM HUP; exit $rc; "
