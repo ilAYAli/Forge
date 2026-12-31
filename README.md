@@ -733,9 +733,10 @@ While a run is active, each worker also:
 
 - waits before claiming a task when free memory is less than the task's
   `memory_mb` plus a reserve (5% of RAM, at least 512 MiB);
-- starts fixed tasks at the lowest CPU priority (`nice 19`, plus `SCHED_IDLE`
-  on Linux), so they give way to other work on the host; timed tasks keep
-  normal priority because CPU contention would change their results;
+- starts every task at normal CPU priority: a lowered priority changes what a
+  task measures as soon as anything else runs on the host;
+- keeps fixed tasks (labeling, training, fixed-node games) and timed games off
+  each other's cores: a task that does not fit beside the other kind waits;
 - before claiming a timed task (SPRT/SPSA games), waits until the host's
   performance cores have room for it: CPU used by non-Forge processes (peak
   over the last minute, ignoring processes under a quarter core), plus the

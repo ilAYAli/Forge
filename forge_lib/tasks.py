@@ -689,7 +689,7 @@ def run_task(
             stderr=subprocess.STDOUT,
             text=True,
             start_new_session=True,
-            preexec_fn=task_preexec(resources),
+            preexec_fn=task_preexec(),
         )
         oom_adj = OOM_SCORE_ADJ_NEW
         oom_checked = time.monotonic()
@@ -2258,7 +2258,8 @@ def cmd_work(args: argparse.Namespace) -> int:
             print(f"{worker_id}: memory available; resuming claims", flush=True)
             memory_waiting = False
         # Timed games need free performance cores: wait while other work on
-        # this host (not Forge) is using the cores a new task would need.
+        # this host is using the cores a new task would need. Fixed work waits
+        # for timed games it would take cores from.
         cpu_gate_release()
         busy = cpu_gate_acquire(task_resources)
         if busy is not None:

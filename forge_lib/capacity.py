@@ -697,9 +697,12 @@ def oom_score_adj_for_age(elapsed_seconds: float) -> int:
     return max(OOM_SCORE_ADJ_FLOOR, OOM_SCORE_ADJ_NEW - steps * OOM_SCORE_ADJ_STEP)
 
 
-def task_preexec(resources: dict[str, Any]):
-    """Return a Popen preexec_fn that lowers priority and marks OOM victims."""
-    fixed = resources.get("timing") != TIMING_TIMED
+def task_preexec():
+    """Return a Popen preexec_fn that marks OOM victims.
+
+    The CPU priority stays normal for every task: a lowered one changes what a
+    task measures as soon as anything else runs on the host.
+    """
     linux = is_linux()
 
     def apply() -> None:
@@ -707,17 +710,6 @@ def task_preexec(resources: dict[str, Any]):
             try:
                 with open("/proc/self/oom_score_adj", "w", encoding="ascii") as handle:
                     handle.write(str(OOM_SCORE_ADJ_NEW))
-            except OSError:
-                pass
-        if not fixed:
-            return
-        try:
-            os.nice(19)
-        except OSError:
-            pass
-        if linux and hasattr(os, "sched_setscheduler") and hasattr(os, "SCHED_IDLE"):
-            try:
-                os.sched_setscheduler(0, os.SCHED_IDLE, os.sched_param(0))
             except OSError:
                 pass
 
@@ -770,6 +762,10 @@ def set_process_group_oom_score_adj(pgid: int, value: int) -> None:
 # short window (an engine idles on the opponent's move), and claims only when
 # that load, Forge's running tasks and the new task fit on the performance
 # cores.  Running tasks are never interrupted; the host adapts as games end.
+#
+# Fixed tasks (labeling, training, fixed-node games) reserve their threads too,
+# and one that does not fit beside timed games waits for them to end: at normal
+# priority it would take CPU from games that play on the clock.
 
 CPU_GATE_ENV = "FORGE_CPU_GATE"
 CPU_GATE_WINDOW_SECONDS = 60.0
@@ -919,8 +915,8 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
-def cpu_gate_reserved_threads(directory: "Path") -> int:
-    """Engine threads reserved by live Forge workers on this host."""
+def cpu_gate_reserved_threads(directory: "Path", *, timed_only: bool = False) -> int:
+    """Threads reserved by live Forge workers on this host."""
     total = 0
     for path in (directory / "reservations").glob("*.json"):
         try:
@@ -934,7 +930,9 @@ def cpu_gate_reserved_threads(directory: "Path") -> int:
         if not _pid_alive(pid):
             path.unlink(missing_ok=True)
             continue
-        total += int(payload.get("threads") or 0) if isinstance(payload, dict) else 0
+        if not isinstance(payload, dict) or (timed_only and payload.get("timing", TIMING_TIMED) != TIMING_TIMED):
+            continue
+        total += int(payload.get("threads") or 0)
     return total
 
 
@@ -956,13 +954,17 @@ def _foreign_peak(directory: "Path", now: float) -> float:
 
 
 def cpu_gate_acquire(resources: dict[str, Any]) -> dict[str, Any] | None:
-    """Reserve cores for one timed task; return why not when the host is busy.
+    """Reserve cores for one task; return why not when the host is busy.
+
+    A timed task needs free performance cores; a fixed task only waits while
+    timed games are running that it would take cores from.
 
     Returns ``None`` when the task may start (a reservation for this process is
     recorded until :func:`cpu_gate_release`), or a dict describing the load.
     """
-    if resources.get("timing") != TIMING_TIMED or not cpu_gate_enabled():
+    if not cpu_gate_enabled():
         return None
+    timed = resources.get("timing") == TIMING_TIMED
     hardware = local_hardware()
     if not hardware:
         return None
@@ -978,13 +980,17 @@ def cpu_gate_acquire(resources: dict[str, Any]) -> dict[str, Any] | None:
     with open(directory / "lock", "a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
-            foreign = _foreign_peak(directory, time.time())
+            foreign = _foreign_peak(directory, time.time()) if timed else 0.0
             # Round so a single busy engine thread counts as a core, while
             # fractional background noise does not.
             foreign_cores = int(math.floor(foreign + 0.5))
             reserved = cpu_gate_reserved_threads(directory)
-            if foreign_cores + reserved + needed <= capacity:
-                write_json(directory / "reservations" / f"{os.getpid()}.json", {"threads": needed, "epoch": epoch()})
+            fits = foreign_cores + reserved + needed <= capacity
+            if fits or (not timed and cpu_gate_reserved_threads(directory, timed_only=True) == 0):
+                write_json(
+                    directory / "reservations" / f"{os.getpid()}.json",
+                    {"threads": needed, "timing": TIMING_TIMED if timed else "fixed", "epoch": epoch()},
+                )
                 return None
             return {"foreign": foreign, "reserved": reserved, "needed": needed, "capacity": capacity}
         finally:

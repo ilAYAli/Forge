@@ -213,19 +213,14 @@ class WorkerRuntimeTests(unittest.TestCase):
         self.assertEqual(500, capacity.oom_score_adj_for_age(24 * 3600))
         self.assertGreater(capacity.oom_score_adj_for_age(300), capacity.oom_score_adj_for_age(600))
 
-    def test_fixed_tasks_run_at_low_priority(self) -> None:
+    def test_every_task_runs_at_normal_priority(self) -> None:
         import subprocess
 
-        for resources, expected in ((FIXED, "19"), (TIMED, str(os.getpriority(os.PRIO_PROCESS, 0)))):
-            with self.subTest(timing=resources["timing"]):
-                result = subprocess.run(
-                    [sys.executable, "-c", "import os; print(os.getpriority(os.PRIO_PROCESS, 0))"],
-                    capture_output=True,
-                    text=True,
-                    preexec_fn=capacity.task_preexec(resources),
-                    check=True,
-                )
-                self.assertEqual(expected, result.stdout.strip())
+        code = "import os; print(os.getpriority(os.PRIO_PROCESS, 0), getattr(os, 'sched_getscheduler', lambda _: 0)(0))"
+        result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                                preexec_fn=capacity.task_preexec(), check=True)
+        scheduler = os.sched_getscheduler(0) if hasattr(os, "sched_getscheduler") else 0
+        self.assertEqual(f"{os.getpriority(os.PRIO_PROCESS, 0)} {scheduler}", result.stdout.strip())
 
 
 if __name__ == "__main__":
@@ -233,7 +228,7 @@ if __name__ == "__main__":
 
 
 class RunTaskPriorityTests(unittest.TestCase):
-    def test_run_task_starts_fixed_work_at_low_priority(self) -> None:
+    def test_run_task_starts_fixed_work_at_normal_priority(self) -> None:
         import tempfile
 
         from forge_lib.tasks import run_task, task_log_path
@@ -257,7 +252,7 @@ class RunTaskPriorityTests(unittest.TestCase):
             task = manifest["tasks"][0]
             with mock.patch("forge_lib.tasks.check_requirements"):
                 self.assertEqual(0, run_task(manifest, task, force=True))
-            self.assertIn("nice=19", task_log_path(manifest, task).read_text(encoding="utf-8"))
+            self.assertIn(f"nice={os.getpriority(os.PRIO_PROCESS, 0)}", task_log_path(manifest, task).read_text(encoding="utf-8"))
 
 
 class ProbeScriptTests(unittest.TestCase):
@@ -446,10 +441,26 @@ class CpuGateTests(unittest.TestCase):
         directory.mkdir(parents=True, exist_ok=True)
         (directory / f"{pid}.json").write_text(json.dumps({"threads": threads}))
 
-    def test_fixed_tasks_are_never_gated(self) -> None:
+    def test_fixed_tasks_do_not_wait_for_other_load(self) -> None:
         with mock.patch.object(capacity, "measure_foreign_cpu_cores", return_value=14.0) as measure:
             self.assertIsNone(capacity.cpu_gate_acquire({"timing": "fixed", "threads": 1}))
         measure.assert_not_called()
+
+    def test_fixed_and_timed_tasks_stay_off_each_others_cores(self) -> None:
+        directory = Path(self.tmp.name) / "reservations"
+        directory.mkdir(parents=True, exist_ok=True)
+        beside = directory / "900000.json"
+        wide, narrow = ({"timing": "fixed", "threads": threads} for threads in (8, 2))
+        with mock.patch.object(capacity, "_pid_alive", return_value=True), \
+                mock.patch.object(capacity, "measure_foreign_cpu_cores", return_value=0.0):
+            beside.write_text(json.dumps({"threads": 8, "timing": "timed"}))
+            self.assertEqual({"foreign": 0.0, "reserved": 8, "needed": 8, "capacity": 10}, capacity.cpu_gate_acquire(wide))
+            self.assertIsNone(capacity.cpu_gate_acquire(narrow))
+            capacity.cpu_gate_release()
+            beside.write_text(json.dumps({"threads": 10, "timing": "fixed"}))
+            self.assertIsNone(capacity.cpu_gate_acquire(wide))  # fixed work shares the host as before
+            capacity.cpu_gate_release()
+            self.assertIsNotNone(capacity.cpu_gate_acquire(self.TIMED))
 
     def test_idle_host_reserves_a_core(self) -> None:
         with mock.patch.object(capacity, "measure_foreign_cpu_cores", return_value=0.3):
