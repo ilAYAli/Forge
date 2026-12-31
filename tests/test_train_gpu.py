@@ -39,6 +39,15 @@ for (( superbatch = start; superbatch <= end; superbatch++ )); do
 done
 """
 
+# Stands in for tools/bullet/trainer.sh: notes its arguments, and fails like the real one when CHECK_FAILS is set.
+FAKE_CHECK = """#!/usr/bin/env bash
+echo "$* allow=$ALLOW_STALE_TRAIN_HELPER" >> check.log
+if [ -n "${CHECK_FAILS:-}" ] && [ "$ALLOW_STALE_TRAIN_HELPER" != 1 ]; then
+  echo "error: this checkout is 3 commits behind origin/main" >&2
+  exit 1
+fi
+"""
+
 
 def expand(params: list[str]) -> dict[str, object]:
     template = templates.load_template(TEMPLATE)
@@ -264,6 +273,7 @@ class LocalStopResumeTests(unittest.TestCase):
         trainer.parent.mkdir(parents=True)
         trainer.write_text(FAKE_TRAINER, encoding="utf-8")
         trainer.chmod(0o755)
+        trainer.with_name("trainer.sh").write_text(FAKE_CHECK)
         build = self.repo / "runs" / "demo" / "build.resolved.json"
         build.parent.mkdir(parents=True)
         build.write_text(json.dumps({"run": "demo", "superbatches": 6}), encoding="utf-8")
@@ -345,6 +355,49 @@ class LocalStopResumeTests(unittest.TestCase):
         self.assertEqual("runs/demo/checkpoints/native-6", output)
         logs = "".join(path.read_text(encoding="utf-8", errors="replace") for path in (self.runs / run).rglob("*.log"))
         self.assertIn('forge-train-plan {"superbatches":6,"batch_size":null,"batch_size_from":null}', logs)
+
+
+class TrainerCheckTests(unittest.TestCase):
+    """An old checkout or trainer stops the task before the trainer starts."""
+
+    def run_tasks(self, params: list[str], *, check: bool = True, fails: bool = True) -> list[tuple[int, str, bool]]:
+        results = []
+        for index, task in enumerate(expand(["--training", "demo", *params])["tasks"]):
+            with tempfile.TemporaryDirectory() as tmp:
+                repo = Path(tmp)
+                (repo / "tools/bullet").mkdir(parents=True)
+                (repo / "runs/demo").mkdir(parents=True)
+                for name in ("build.json", "build.resolved.json"):
+                    (repo / "runs/demo" / name).write_text(json.dumps({"superbatches": 1, "batch_size": 1024}))
+                (repo / "runs/demo/architecture.json").write_text("{}")
+                trainer = repo / "tools/bullet/train"
+                trainer.write_text("#!/usr/bin/env bash\ntouch started\nmkdir -p runs/demo/checkpoints/native-1\n")
+                trainer.chmod(0o755)
+                if check:
+                    (repo / "tools/bullet/trainer.sh").write_text(FAKE_CHECK)
+                env = {**os.environ, "CHECK_FAILS": "1" if fails else ""}
+                command = task["command"].replace("{output}", str(repo / f"rank{index}.checkpoint"))
+                result = subprocess.run(["bash", "-c", command], cwd=repo, env=env, capture_output=True, text=True)
+                if check:
+                    self.assertIn("check demo allow=", (repo / "check.log").read_text())
+                results.append((result.returncode, result.stderr, (repo / "started").exists()))
+        self.assertEqual(1, len(results))
+        return results
+
+    def test_a_stale_trainer_is_refused(self) -> None:
+        for code, stderr, started in self.run_tasks([]):
+            self.assertEqual((1, False), (code, started), stderr)
+            self.assertIn("error: this checkout is 3 commits behind", stderr)
+
+    def test_a_checkout_without_the_check_is_refused(self) -> None:
+        for code, stderr, started in self.run_tasks(["--allow-stale-trainer", "1"], check=False):
+            self.assertEqual((2, False), (code, started), stderr)
+            self.assertIn("no tools/bullet/trainer.sh", stderr)
+
+    def test_a_good_or_allowed_trainer_starts(self) -> None:
+        for params, fails in (([], False), (["--allow-stale-trainer", "1"], True)):
+            for code, stderr, started in self.run_tasks(params, fails=fails):
+                self.assertEqual((0, True), (code, started), stderr)
 
 
 if __name__ == "__main__":

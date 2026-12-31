@@ -254,6 +254,13 @@ first waits, in the background, until no other run has taken the new host,
 for example a training still running there (log: `move.log` in the run
 folder). The training data must already be on the new host.
 
+Before the trainer, `train-gpu` and `train-dist` (on every host) run
+`tools/bullet/trainer.sh check TRAINING` in the checkout and refuse to start
+when it is behind origin/main, the trainer was built from other sources, or
+the checkout has no `trainer.sh`. A training that already has checkpoints only
+gets a warning, so resume and move keep working. `--allow-stale-trainer 1`
+also turns the errors into warnings, for trials with an uncommitted trainer.
+
 The run only trains. Run `./nnue train` afterwards for the gates, SPRT and
 result commit: it finds the training complete and goes straight on.
 

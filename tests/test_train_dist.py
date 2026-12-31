@@ -37,6 +37,15 @@ for (( superbatch = 1; superbatch <= end; superbatch++ )); do
 done
 """
 
+# Stands in for tools/bullet/trainer.sh: notes its arguments, and fails like the real one when CHECK_FAILS is set.
+FAKE_CHECK = """#!/usr/bin/env bash
+echo "$* allow=$ALLOW_STALE_TRAIN_HELPER" >> check.log
+if [ -n "${CHECK_FAILS:-}" ] && [ "$ALLOW_STALE_TRAIN_HELPER" != 1 ]; then
+  echo "error: this checkout is 3 commits behind origin/main" >&2
+  exit 1
+fi
+"""
+
 
 def gpu_hosts(*names: str) -> dict[str, object]:
     return {"schema": "forge.workers.v1", "workers": [{"host": name, "resources": ["cpu", "gpu"]} for name in names]}
@@ -141,6 +150,7 @@ class CommandTests(unittest.TestCase):
             trainer.parent.mkdir(parents=True)
             trainer.write_text(FAKE_TRAINER)
             trainer.chmod(0o755)
+            trainer.with_name("trainer.sh").write_text(FAKE_CHECK)
             bin_dir.mkdir()
             # As on a worker: no forge on PATH; the worker's own copy is FORGE_RUNNER.
             env = {**os.environ, "FORGE_RUNNER": str(ROOT / "forge.py")}
@@ -170,6 +180,7 @@ class CommandTests(unittest.TestCase):
             trainer.parent.mkdir(parents=True)
             trainer.write_text(FAKE_TRAINER)
             trainer.chmod(0o755)
+            trainer.with_name("trainer.sh").write_text(FAKE_CHECK)
             env = {key: value for key, value in os.environ.items() if key != "FORGE_RUNNER"}
             env["PATH"] = "/usr/bin:/bin"  # no forge anywhere
             output = Path(tmp, "rank0.checkpoint")
@@ -242,6 +253,49 @@ class TrainDistEtaTests(unittest.TestCase):
             }],
         }
         self.assertEqual("progress=superbatches=50/4000, eta=5d01h", status.summary_progress(summary))
+
+
+class TrainerCheckTests(unittest.TestCase):
+    """An old checkout or trainer stops the task before the trainer starts."""
+
+    def run_tasks(self, params: list[str], *, check: bool = True, fails: bool = True) -> list[tuple[int, str, bool]]:
+        results = []
+        for index, task in enumerate(expand(["--training", "demo", *params])[0]["tasks"]):
+            with tempfile.TemporaryDirectory() as tmp:
+                repo = Path(tmp)
+                (repo / "tools/bullet").mkdir(parents=True)
+                (repo / "runs/demo").mkdir(parents=True)
+                for name in ("build.json", "build.resolved.json"):
+                    (repo / "runs/demo" / name).write_text(json.dumps({"superbatches": 1, "batch_size": 1024}))
+                (repo / "runs/demo/architecture.json").write_text("{}")
+                trainer = repo / "tools/bullet/train"
+                trainer.write_text("#!/usr/bin/env bash\ntouch started\nmkdir -p runs/demo/checkpoints/native-1\n")
+                trainer.chmod(0o755)
+                if check:
+                    (repo / "tools/bullet/trainer.sh").write_text(FAKE_CHECK)
+                env = {**os.environ, "CHECK_FAILS": "1" if fails else ""}
+                command = task["command"].replace("{output}", str(repo / f"rank{index}.checkpoint"))
+                result = subprocess.run(["bash", "-c", command], cwd=repo, env=env, capture_output=True, text=True)
+                if check:
+                    self.assertIn("check demo allow=", (repo / "check.log").read_text())
+                results.append((result.returncode, result.stderr, (repo / "started").exists()))
+        self.assertEqual(2, len(results))
+        return results
+
+    def test_a_stale_trainer_is_refused(self) -> None:
+        for code, stderr, started in self.run_tasks([]):
+            self.assertEqual((1, False), (code, started), stderr)
+            self.assertIn("error: this checkout is 3 commits behind", stderr)
+
+    def test_a_checkout_without_the_check_is_refused(self) -> None:
+        for code, stderr, started in self.run_tasks(["--allow-stale-trainer", "1"], check=False):
+            self.assertEqual((2, False), (code, started), stderr)
+            self.assertIn("no tools/bullet/trainer.sh", stderr)
+
+    def test_a_good_or_allowed_trainer_starts(self) -> None:
+        for params, fails in (([], False), (["--allow-stale-trainer", "1"], True)):
+            for code, stderr, started in self.run_tasks(params, fails=fails):
+                self.assertEqual((0, True), (code, started), stderr)
 
 
 if __name__ == "__main__":

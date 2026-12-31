@@ -32,13 +32,18 @@
     "arch": {
       "default": "architecture.json",
       "help": "Architecture file relative to the checkout"
+    },
+    "allow_stale_trainer": {
+      "type": "int",
+      "default": 0,
+      "help": "1 only warns when the NNUE checkout or its trainer is old or has uncommitted changes (trials in staging folders); 0 refuses to start"
     }
   },
   "task": {
     "prefix": "train",
     "label": "train:{training}",
     "output": "{output_dir}/{task_name}.checkpoint",
-    "command": "set -euo pipefail; BUILD='{build}'; [ -n \"$BUILD\" ] || BUILD=runs/{training}/build.resolved.json; if [ ! -f \"$BUILD\" ]; then echo \"missing $BUILD\" >&2; exit 2; fi; python3 -c 'import json, sys; b = json.load(open(sys.argv[1])); print(\"forge-train-plan \" + json.dumps(dict((k, b.get(k)) for k in (\"superbatches\", \"batch_size\", \"batch_size_from\")), separators=(\",\", \":\")))' \"$BUILD\" || true; NNUE_LIVE_PROGRESS=0 tools/bullet/train all --build \"$BUILD\" --arch '{arch}' --defaults defaults.json; ls -d runs/{training}/checkpoints/*-[0-9]* | sort -V | tail -n 1 > {output}",
+    "command": "set -euo pipefail; BUILD='{build}'; [ -n \"$BUILD\" ] || BUILD=runs/{training}/build.resolved.json; if [ ! -f \"$BUILD\" ]; then echo \"missing $BUILD\" >&2; exit 2; fi; CHECK=tools/bullet/trainer.sh; if [ ! -f \"$CHECK\" ]; then echo \"error: no $CHECK in $PWD: update the NNUE checkout\" >&2; exit 2; fi; ALLOW_STALE_TRAIN_HELPER={allow_stale_trainer} bash \"$CHECK\" check {training}; python3 -c 'import json, sys; b = json.load(open(sys.argv[1])); print(\"forge-train-plan \" + json.dumps(dict((k, b.get(k)) for k in (\"superbatches\", \"batch_size\", \"batch_size_from\")), separators=(\",\", \":\")))' \"$BUILD\" || true; NNUE_LIVE_PROGRESS=0 tools/bullet/train all --build \"$BUILD\" --arch '{arch}' --defaults defaults.json; ls -d runs/{training}/checkpoints/*-[0-9]* | sort -V | tail -n 1 > {output}",
     "progress": {
       "unit": "superbatches",
       "log_regex": "superbatch\\s+(?P<done>\\d+)/(?P<total>\\d+)\\s+\\|\\s+(?P<kpos>[0-9.]+)k pos/s",
