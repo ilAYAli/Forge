@@ -2958,11 +2958,15 @@ _HTML = r"""<!DOCTYPE html>
 
     const PAGE_VERSION = '__FORGE_PAGE_VERSION__';
 
+    // A request that was under way when the computer slept may never end; it
+    // must not keep the page from asking again.
+    const STATUS_TIMEOUT_MS = 15000;
+
     async function refresh() {
       if (refreshing) return;
       refreshing = true;
       try {
-        const res = await fetch('/api/status');
+        const res = await fetch('/api/status', {cache: 'no-store', signal: AbortSignal.timeout(STATUS_TIMEOUT_MS)});
         if (!res.ok) throw new Error('HTTP '+res.status);
         const data = await res.json();
         const previousLiveRuns = new Set(
@@ -3031,6 +3035,8 @@ _HTML = r"""<!DOCTYPE html>
     // A hidden tab asks for nothing; it catches up when it is shown again.
     setInterval(() => { if (!document.hidden) refresh(); }, 5000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+    window.addEventListener('focus', () => refresh());
+    window.addEventListener('pageshow', event => { if (event.persisted) refresh(); });
   </script>
 </body>
 </html>"""
@@ -3224,6 +3230,9 @@ def _favicon_bytes() -> bytes | None:
 # run on the coordinator, which may be training a net.  An action on the page
 # (stop, resume, ...) clears the cache, so it still shows at once.
 _STATUS_CACHE_SECONDS = 10.0
+# No page has asked for this long: collect anew before answering, or the page
+# shows the old state until its next request.
+_STATUS_CACHE_MAX_AGE_SECONDS = 20.0
 _STATUS_CACHE_LOCK = threading.Lock()
 _STATUS_CACHE: dict[str, Any] | None = None
 _STATUS_CACHE_EPOCH = 0.0
@@ -4117,7 +4126,7 @@ def _api_status() -> bytes:
         cache_epoch = _STATUS_CACHE_EPOCH
         error = _STATUS_CACHE_ERROR
         refreshing = _STATUS_REFRESHING
-    if cached is None:
+    if cached is None or now - cache_epoch >= _STATUS_CACHE_MAX_AGE_SECONDS:
         try:
             cached = _collect_live_status_payload()
             cached["timestamp"] = now

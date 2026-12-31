@@ -2274,6 +2274,29 @@ console.log(JSON.stringify(orderDashboardRuns([
                     web._STATUS_REFRESHING,
                 ) = previous
 
+    def test_web_status_api_collects_anew_when_the_cache_is_old(self) -> None:
+        import forge_lib.web as web
+
+        names = ("_STATUS_CACHE", "_STATUS_CACHE_EPOCH", "_STATUS_CACHE_ERROR", "_STATUS_REFRESHING")
+        previous = {name: getattr(web, name) for name in names}
+        old = {"runs": [{"run": "old"}], "collapsed_failures": [], "collapsed_failures_count": 0, "timestamp": 1.0}
+        new = {**old, "runs": [{"run": "new"}]}
+        try:
+            for collected, shown in ((mock.Mock(return_value=new), "new"),
+                                     (mock.Mock(side_effect=RuntimeError("no answer")), "old")):
+                web._STATUS_CACHE, web._STATUS_CACHE_EPOCH = dict(old), 1.0
+                web._STATUS_CACHE_ERROR, web._STATUS_REFRESHING = None, False
+                with (
+                    mock.patch("forge_lib.web.time.time", return_value=100.0),
+                    mock.patch("forge_lib.web._collect_live_status_payload", collected),
+                    mock.patch("forge_lib.web._start_status_refresh"),
+                ):
+                    payload = json.loads(web._api_status().decode())
+                self.assertEqual([{"run": shown}], payload["runs"])
+        finally:
+            for name, value in previous.items():
+                setattr(web, name, value)
+
     def test_web_status_api_omits_duplicate_task_rows(self) -> None:
         import forge_lib.web as web
 
