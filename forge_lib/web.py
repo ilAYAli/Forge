@@ -770,7 +770,7 @@ _HTML = r"""<!DOCTYPE html>
       if ([...endedRuns.keys()].some(name => !states.has(name))) {
         // A finished run leaves the status for the history.
         try {
-          const res = await fetch('/api/history?page=0&limit=10', {cache:'no-store'});
+          const res = await fetch('/api/history?page=0&limit=10', {cache:'no-store', signal: AbortSignal.timeout(STATUS_TIMEOUT_MS)});
           for (const run of ((await res.json()).runs || [])) {
             const name = String(run.run || '');
             if (!states.has(name)) states.set(name, String(run.state || ''));
@@ -2776,7 +2776,8 @@ _HTML = r"""<!DOCTYPE html>
       throw new Error('restart requested but server did not come back');
     }
 
-    let refreshing = false;
+    let refreshStarted = null;  // when the refresh under way began
+    let refreshCount = 0;
     let statusData = {runs:[]};
     let historyData = {runs:[], page:0, pages:0, total:0, loaded:false};
 
@@ -2938,7 +2939,7 @@ _HTML = r"""<!DOCTYPE html>
 
     async function loadHistory(page=0, render=true) {
       try {
-        const res = await fetch(`/api/history?page=${Math.max(0,page)}&limit=10`, {cache:'no-store'});
+        const res = await fetch(`/api/history?page=${Math.max(0,page)}&limit=10`, {cache:'no-store', signal: AbortSignal.timeout(STATUS_TIMEOUT_MS)});
         if (!res.ok) throw new Error('history HTTP '+res.status);
         historyData = {...await res.json(), loaded:true};
         if (render) renderDashboard();
@@ -2965,13 +2966,29 @@ _HTML = r"""<!DOCTYPE html>
     // must not keep the page from asking again.
     const STATUS_TIMEOUT_MS = 15000;
 
+    const OLD_DATA_S = 30;  // the server's own data can be 20 s old
+    const dataIsOld = () => lastFetchTime != null && Date.now() / 1000 - lastFetchTime > OLD_DATA_S;
+
+    // Back at the page: a request from before must not hold up a new one, and
+    // what is shown stays dimmed until it is new.
+    function refreshOnReturn() {
+      if (dataIsOld()) {
+        document.getElementById('runs').style.opacity = '0.4';
+        selectionDeferredSince = 0;  // text left selected does not hold this update up
+      }
+      if (refreshStarted != null && Date.now() - refreshStarted > 1000) refreshStarted = null;
+      refresh();
+    }
+
     async function refresh() {
-      if (refreshing) return;
-      refreshing = true;
+      if (refreshStarted != null) return;
+      refreshStarted = Date.now();
+      const mine = ++refreshCount;
       try {
         const res = await fetch('/api/status', {cache: 'no-store', signal: AbortSignal.timeout(STATUS_TIMEOUT_MS)});
         if (!res.ok) throw new Error('HTTP '+res.status);
         const data = await res.json();
+        if (mine !== refreshCount) return;
         const previousLiveRuns = new Set(
           (statusData.runs || []).map(run => String(run.run || '')));
         const currentLiveRuns = new Set(
@@ -2979,7 +2996,10 @@ _HTML = r"""<!DOCTYPE html>
         const finishedRunNames = [...previousLiveRuns].filter(
           run => run && !currentLiveRuns.has(run));
         if (finishedRunNames.length && showInactiveRuns) {
-          await waitForHistoryRuns(finishedRunNames);
+          // A finished run moves to the history without a gap, but old data must go at once.
+          if (dataIsOld()) loadHistory(0);
+          else await waitForHistoryRuns(finishedRunNames);
+          if (mine !== refreshCount) return;
         }
         if (data.page_version && data.page_version !== PAGE_VERSION) {
           location.reload();  // Forge was updated: load the new page, not just new data
@@ -3008,16 +3028,17 @@ _HTML = r"""<!DOCTYPE html>
           document.getElementById('err').style.display = 'block';
           document.getElementById('err').textContent = data.error;
         }
-        if (!data.loading) notifyStartedJobs(data, await notifyFinishedRuns(data));
-
         renderDashboard();
+        document.getElementById('runs').style.opacity = '';
+        if (!data.loading) notifyStartedJobs(data, await notifyFinishedRuns(data));
       } catch(e) {
+        if (mine !== refreshCount) return;
         document.getElementById('dot').className = 'err';
         document.getElementById('err').style.display = 'block';
         document.getElementById('err').textContent = 'Error: '+e.message;
         document.getElementById('ts').textContent = 'failed '+new Date().toLocaleTimeString();
       } finally {
-        refreshing = false;
+        if (mine === refreshCount) refreshStarted = null;
       }
     }
 
@@ -3038,9 +3059,9 @@ _HTML = r"""<!DOCTYPE html>
     if (showInactiveRuns) loadHistory(0);
     // A hidden tab asks for nothing; it catches up when it is shown again.
     setInterval(() => { if (!document.hidden) refresh(); }, 5000);
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
-    window.addEventListener('focus', () => refresh());
-    window.addEventListener('pageshow', event => { if (event.persisted) refresh(); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshOnReturn(); });
+    window.addEventListener('focus', refreshOnReturn);
+    window.addEventListener('pageshow', event => { if (event.persisted) refreshOnReturn(); });
   </script>
 </body>
 </html>"""

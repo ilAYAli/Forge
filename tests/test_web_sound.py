@@ -27,7 +27,7 @@ class FinishedRunSoundTests(unittest.TestCase):
     def sounds(self, *refreshes: dict, history: list[dict] | None = None) -> list[str]:
         script = "\n".join((
             "const played = []; const playDing = sound => played.push(sound);",
-            f"const fetch = async () => ({{json: async () => ({{runs: {json.dumps(history or [])}}})}});",
+            f"const STATUS_TIMEOUT_MS = 15000; const fetch = async () => ({{json: async () => ({{runs: {json.dumps(history or [])}}})}});",
             between("    function runIsActive(", "    function ensureAudioContext("),
             between("    let watchedRuns = null;", "    // UI state persistence"),
             f"(async () => {{ for (const data of {json.dumps(refreshes)}) await notifyFinishedRuns(data);",
