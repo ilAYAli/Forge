@@ -3,6 +3,7 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -374,6 +375,47 @@ class CostTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     web._run_aws_command(run, value)
             cli.assert_not_called()
+
+    def test_the_usual_price_is_that_of_the_latest_full_start(self) -> None:
+        def machine(run, start, end, cores, usd):
+            return {"run": run, "started_epoch": start, "ended_epoch": end, "cores": cores, "usd_hour": usd}
+
+        records = [machine("old", 0, 100, 128, 1.0), machine("old", 10, 100, 128, 1.5),
+                   machine("new", 200, 250, 128, 1.5), machine("new", 201, None, 128, 1.7),
+                   machine("new", 260, None, 128, 9.0),  # replaces the one that ended at 250
+                   machine("small", 900, None, 64, 0.9), machine("unknown", 950, None, 512, None)]
+        with mock.patch.object(cloud, "cost_records", return_value=records):
+            self.assertAlmostEqual(10.7, cloud.usual_usd_per_hour())
+        with mock.patch.object(cloud, "cost_records", return_value=records[:4] + records[5:]):
+            self.assertAlmostEqual(3.2, cloud.usual_usd_per_hour())
+        for none in ([], records[6:]):
+            with mock.patch.object(cloud, "cost_records", return_value=none):
+                self.assertIsNone(cloud.usual_usd_per_hour())
+
+    def test_the_aws_menu_shows_what_each_time_costs(self) -> None:
+        from forge_lib import web
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("needs node")
+        page = next(value for value in vars(web).values() if isinstance(value, str) and "function awsMenuHtml" in value)
+        script = page[page.index("    // toFixed alone rounds"):page.index("    async function awsCmd")]
+
+        def prices(run: str, hour: str) -> list[str]:
+            shown = subprocess.run([node, "-e", "const attrEsc=String,esc=String,cloudUntilHtml=String;" + script
+                                    + f"awsUsualHour={hour};console.log(awsMenuHtml({run},'r',0))"],
+                                   capture_output=True, text=True, check=True).stdout
+            return re.findall(r"<span>([^<]+)</span>(?:<span[^>]*>([^<]+)</span>)?", shown)
+
+        self.assertEqual([("10 min", "~0.5$"), ("20 min", "~1.0$"), ("30 min", "~1.5$"), ("40 min", "~2.0$"),
+                          ("50 min", "~2.5$"), ("60 min", "~3.0$"), ("until done", "")],
+                         prices("{run:'r',kind:'sprt'}", "3"))
+        # The run is over before the time is: it costs no more after that.
+        self.assertEqual("~1.5$", dict(prices("{run:'r',kind:'sprt',full_eta_s:1800}", "3"))["60 min"])
+        self.assertEqual({""}, set(dict(prices("{run:'r',kind:'sprt'}", "null")).values()))
+        # While machines run, their own price counts, with what they cost so far.
+        running = "{run:'r',kind:'sprt',cloud_until:0,cloud_usd:1,cloud_usd_hour:6,full_eta_s:7200}"
+        self.assertEqual("~2.0$", dict(prices(running, "3"))["10 min"])
 
     def test_another_sites_page_cannot_start_machines(self) -> None:
         import io

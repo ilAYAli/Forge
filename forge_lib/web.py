@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from .cloud import BILL_SECONDS, cloud_pools, cost_records, read_bill, recent_cost, refresh_bill, run_cloud_until, run_cost_texts, run_cost_usd, run_usd_per_hour, settle_costs
+from .cloud import BILL_SECONDS, cloud_pools, cost_records, read_bill, recent_cost, refresh_bill, run_cloud_until, run_cost_texts, run_cost_usd, run_usd_per_hour, settle_costs, usual_usd_per_hour
 from .core import *
 from .engine_names import with_versions
 from .reports import (
@@ -2372,6 +2372,7 @@ _HTML = r"""<!DOCTYPE html>
 
     // The page is redrawn every few seconds: what is open or just asked for is kept here.
     let awsMenuOpen = '';
+    let awsUsualHour = null;  // $ per hour of an earlier start of this size
     const awsAsked = {};
 
     function awsMenuHtml(r, runArg, now = Date.now() / 1000) {
@@ -2379,7 +2380,9 @@ _HTML = r"""<!DOCTYPE html>
       const running = r.cloud_until != null;
       const asked = awsAsked[r.run];
       if (asked && (now - asked.at > 240 || (asked.value === 'stop' ? !running : running && now - asked.at > 15))) delete awsAsked[r.run];
-      const price = seconds => running && r.cloud_usd_hour != null && r.full_eta_s != null
+      const startPrice = seconds => awsUsualHour == null || seconds === Infinity ? ''
+        : `<span title="estimate, from the price of the latest start of this size, without VAT">~${dollars(awsUsualHour * Math.min(seconds, r.full_eta_s ?? seconds) / 3600)}$</span>`;
+      const price = seconds => !running ? startPrice(seconds) : r.cloud_usd_hour != null && r.full_eta_s != null
         ? `<span title="AWS cost of the whole run">~${dollars(Number(r.cloud_usd) + Number(r.cloud_usd_hour) * Math.min(seconds, r.full_eta_s) / 3600)}$</span>` : '';
       const item = (value, label, seconds, extra = '') =>
         `<button class="act${extra}" onclick="event.stopPropagation();awsCmd('${runArg}','${value}')"><span>${label}</span>${price(seconds)}</button>`;
@@ -2990,6 +2993,7 @@ _HTML = r"""<!DOCTYPE html>
         const coordinator = String(data.coordinator || '');
         coord.textContent = coordinator ? `coordinator: ${coordinator.split(':')[0]}` : '';
         coord.title = coordinator;
+        awsUsualHour = data.aws_usd_hour ?? null;
         const cost = data.recent_cost;
         const costEl = document.getElementById('aws-cost');
         const costHtml = cost ? awsCostHtml(cost) : '';
@@ -4147,6 +4151,7 @@ def _api_status() -> bytes:
     cached["page_version"] = _PAGE_VERSION
     _start_bill_refresh()
     cached["recent_cost"] = recent_cost()
+    cached["aws_usd_hour"] = usual_usd_per_hour()
     if error:
         cached["error"] = error
     return json.dumps(_compact_web_api_payload(cached), separators=(",", ":")).encode()

@@ -562,6 +562,26 @@ def run_usd_per_hour() -> dict[str, float]:
     return {name: usd for name, usd in runs.items() if name not in unknown}
 
 
+def usual_usd_per_hour() -> float | None:
+    """What a start with as many cores as the quota allows will cost per hour, going by the
+    latest run that had the most cores at one time; None without a known price."""
+    runs: dict[str, list[dict[str, Any]]] = {}
+    for item in cost_records():
+        runs.setdefault(str(item.get("run") or ""), []).append(item)
+    best = None
+    for items in runs.values():
+        if any(item.get("usd_hour") is None for item in items):
+            continue
+        # A machine AWS took back and its replacement never cost money together.
+        together = [[other for other in items if float(other["started_epoch"]) <= float(item["started_epoch"])
+                     < float(other.get("ended_epoch") or math.inf)] for item in items]
+        cores, usd = max((sum(int(one.get("cores") or 0) for one in group),
+                          sum(float(one["usd_hour"]) for one in group)) for group in together)
+        found = (cores, max(float(item["started_epoch"]) for item in items), usd)
+        best = max(best or found, found)
+    return best[2] if best else None
+
+
 def run_cloud_until() -> dict[str, float | None]:
     """The runs with cloud machines now, and when the last of those ends; None: with the run."""
     runs: dict[str, float | None] = {}
